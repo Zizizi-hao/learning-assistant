@@ -1,0 +1,104 @@
+{
+  "title": "永磁同步电机结构与 PID 闭环控制（阶段 1 QA 实测）",
+  "sample_rate": 16000,
+  "total_duration_ms": 87544,
+  "segments": [
+    {
+      "id": "seg-1",
+      "start_ms": 1021,
+      "end_ms": 13816,
+      "ref_text": "同学们好，今天我们来看 Permanent Magnet Synchronous Motor 的基本结构，stator 三相绕组通入电流产生旋转磁场。",
+      "expected_keywords": [
+        "motor",
+        "stator",
+        "三相",
+        "磁场"
+      ]
+    },
+    {
+      "id": "seg-2",
+      "start_ms": 15658,
+      "end_ms": 28434,
+      "ref_text": "在定子和 rotor 之间有一圈很窄的 air gap，轴尾部的 encoder 负责反馈转速和转子位置。",
+      "expected_keywords": [
+        "rotor",
+        "air gap",
+        "encoder",
+        "转速"
+      ]
+    },
+    {
+      "id": "seg-3",
+      "start_ms": 30271,
+      "end_ms": 43150,
+      "ref_text": "接下来看 PID control law，比例项按当前误差输出，积分项对历史 error 进行积分以消除稳态误差。",
+      "expected_keywords": [
+        "pid",
+        "error",
+        "积分",
+        "稳态误差"
+      ]
+    },
+    {
+      "id": "seg-4",
+      "start_ms": 44944,
+      "end_ms": 57121,
+      "ref_text": "而微分项根据误差变化率抑制 overshoot，频域 transfer function 同时包含比例、积分和微分三项。",
+      "expected_keywords": [
+        "overshoot",
+        "transfer function",
+        "比例",
+        "微分"
+      ]
+    },
+    {
+      "id": "seg-5",
+      "start_ms": 58942,
+      "end_ms": 72642,
+      "ref_text": "在 Python controller 代码里，compute 函数先计算 setpoint 与实测值的差，再限制输出电压范围。",
+      "expected_keywords": [
+        "python",
+        "controller",
+        "compute",
+        "setpoint"
+      ]
+    },
+    {
+      "id": "seg-6",
+      "start_ms": 74470,
+      "end_ms": 85864,
+      "ref_text": "当输出发生饱和时，我们通过 conditional integration 实现 anti-windup，防止积分项继续累积。",
+      "expected_keywords": [
+        "conditional",
+        "anti",
+        "积分"
+      ]
+    }
+  ],
+  "captures": [
+    {
+      "key": "motor",
+      "image": "motor_structure.png",
+      "expected_kind": "diagram",
+      "at_ms": 16158,
+      "before_ms": 15000,
+      "after_ms": 5000
+    },
+    {
+      "key": "pid",
+      "image": "pid_formula.png",
+      "expected_kind": "formula",
+      "at_ms": 45444,
+      "before_ms": 10000,
+      "after_ms": 5000
+    },
+    {
+      "key": "code",
+      "image": "control_code.png",
+      "expected_kind": "code",
+      "at_ms": 74970,
+      "before_ms": 10000,
+      "after_ms": 5000
+    }
+  ]
+}

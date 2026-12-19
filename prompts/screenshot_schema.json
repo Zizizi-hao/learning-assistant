@@ -1,0 +1,29 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "type":"object","additionalProperties":false,
+  "required":["kind","title","summary","parts","relations","formulas","code_blocks","context_link","evidence_ids","uncertainties"],
+  "properties":{
+    "kind":{"type":"string","enum":["diagram","formula","code","mixed","other"]},
+    "title":{"type":"string"},
+    "summary":{"type":"string"},
+    "parts":{"type":"array","items":{
+      "type":"object","additionalProperties":false,"required":["name","location","function"],
+      "properties":{"name":{"type":"string"},"location":{"type":"string"},"function":{"type":"string"}}
+    }},
+    "relations":{"type":"array","items":{
+      "type":"object","additionalProperties":false,"required":["from","to","description"],
+      "properties":{"from":{"type":"string"},"to":{"type":"string"},"description":{"type":"string"}}
+    }},
+    "formulas":{"type":"array","items":{
+      "type":"object","additionalProperties":false,"required":["latex","explanation","symbols"],
+      "properties":{"latex":{"type":"string"},"explanation":{"type":"string"},"symbols":{"type":"array","items":{"type":"string"}}}
+    }},
+    "code_blocks":{"type":"array","items":{
+      "type":"object","additionalProperties":false,"required":["language","code","explanation"],
+      "properties":{"language":{"type":"string"},"code":{"type":"string"},"explanation":{"type":"string"}}
+    }},
+    "context_link":{"type":"string"},
+    "evidence_ids":{"type":"array","items":{"type":"string"}},
+    "uncertainties":{"type":"array","items":{"type":"string"}}
+  }
+}

@@ -1,0 +1,218 @@
+{#-
+  多模态学习助手 · 科研学习笔记模板（契约 v1 §5，阶段 1.5）
+  根变量：session / summary / key_points / questions / core_conclusions / sections / flowchart_mermaid / timeline / segments / captures / warnings
+  渲染环境：jinja2.Environment(autoescape=False, trim_blocks=True, lstrip_blocks=True, keep_trailing_newline=True, undefined=StrictUndefined)
+  排版：课程信息 → 核心结论 → 分层总结 → 截图精讲 →（可选）待研究问题 / 警告与缺口 → 完整转写附录；无时间轴目录，正文不铺逐字转写。
+  时码：仅截图 H3 标注一次，按 Entry.at_ms 向下取整到秒（MM:SS，满小时 HH:MM:SS）；旧数据毫秒时码同样按 at_ms 重算；附录与其余正文不打时码。
+  锚点：item-capture-<id> 在截图标题前、item-segment-<id> 在附录各段前，均独占一行；全部定稿段仅在附录按 segments 顺序每 ID 出现一次；evidence_ids 只链接存在的附录锚点。
+  兼容：core_conclusions / sections 用 is defined 守卫（旧三键数据缺省）；sections 为空才展示 key_points，不重复列点；本地不输出 flowchart_mermaid 或其源码；不从 segments 摘抄兜底。
+  转义策略：表格单元格转义竖线与换行；代码围栏长于内容中最长连续反引号；LaTeX 原样输出，由 $$ 独立行包裹。
+  飞书同步不解析本模板渲染结果，由导出器从同一 note 模型生成 DocxXML；标题层级 #→#### 连续，可映射 h1→h4。
+-#}
+{% set lang_labels = {'zh': '中文', 'en': '英文', 'mixed': '中英混合', 'und': '未判定'} %}
+{% set source_labels = {'system': '系统音', 'mic': '麦克风', 'mix': '双源混合'} %}
+{% set state_labels = {'recording': '进行中', 'stopping': '收尾中', 'ended': '已完成', 'interrupted': '已中断'} %}
+{% set kind_labels = {'diagram': '结构图', 'formula': '公式', 'code': '代码', 'mixed': '混合', 'other': '其他'} %}
+{% set warning_labels = {'AUDIO_GAP': '音频缺口', 'CAPTURE_INCOMPLETE': '截图不完整', 'MATERIAL_TRUNCATED': '素材截断', 'SYNTHESIS_FAILED': '汇总生成失败', 'INTERRUPTED': '课程中断'} %}
+{% set seg_ids = segments | map(attribute='id') | list %}
+{% macro fmt_ms(ms) %}{{ '%02d:%02d:%02d'|format(ms // 3600000, (ms % 3600000) // 60000, (ms % 60000) // 1000) }}{% endmacro %}
+{% macro timecode(at_ms) %}{% set total = at_ms // 1000 %}{% set h = total // 3600 %}{% if h %}{{ '%02d:%02d:%02d'|format(h, (total % 3600) // 60, total % 60) }}{% else %}{{ '%02d:%02d'|format((total % 3600) // 60, total % 60) }}{% endif %}{% endmacro %}
+{% macro cell(text) %}{{ text | replace('|', '\\|') | replace('\r', ' ') | replace('\n', ' ') }}{% endmacro %}
+{% macro fence_for(code) %}{% set ns = namespace(longest=0, run=0) %}{% for ch in code %}{% if ch == '`' %}{% set ns.run = ns.run + 1 %}{% if ns.run > ns.longest %}{% set ns.longest = ns.run %}{% endif %}{% else %}{% set ns.run = 0 %}{% endif %}{% endfor %}{% set n = ns.longest + 1 %}{{ '`' * (n if n > 3 else 3) }}{% endmacro %}
+# {{ session.title }}
+
+> 科研学习笔记 · 多模态学习助手自动生成（本地备份，可同步至飞书知识库）
+
+## 课程信息
+
+| 项目 | 内容 |
+| --- | --- |
+| 课程 ID | {{ session.id }} |
+| 开始时间（UTC） | {{ session.started_at }} |
+| 课程时长 | {{ fmt_ms(session.end_ms) if session.end_ms is not none else '未知（未正常结束）' }} |
+| 课程状态 | {{ state_labels.get(session.state, session.state) }} |
+| 音频来源 | {{ source_labels.get(session.audio.mode, session.audio.mode) }} |
+| 解析 Agent | {{ session.agent.id ~ '（已同意发送）' if session.agent else '仅本地记录' }} |
+| 上下文窗口 | 前 {{ session.window.before_ms // 1000 }} 秒 / 后 {{ session.window.after_ms // 1000 }} 秒 |
+| 转写段数 / 截图数 | {{ segments | length }} / {{ captures | length }} |
+
+## 核心结论
+{% if core_conclusions is defined and core_conclusions %}
+
+{% for c in core_conclusions %}
+- {{ c }}
+{% endfor %}
+{% else %}
+
+（未生成核心结论；分层总结与截图解析不受影响。）
+{% endif %}
+
+## 分层总结
+{% if summary %}
+
+{{ summary }}
+{% else %}
+
+（未生成课后总述；截图解析与完整转写不受影响。）
+{% endif %}
+{% if sections is defined and sections %}
+
+{% for s in sections %}
+{% if not loop.first %}
+
+{% endif %}
+- **{{ s.topic }}**
+{% for p in s.points %}
+  - {{ p }}
+{% endfor %}
+{% endfor %}
+{% elif key_points %}
+
+{% for p in key_points %}
+- {{ p }}
+{% endfor %}
+{% endif %}
+
+## 截图精讲
+{% set cards = [] %}
+{% for e in timeline %}
+{% if e.kind == 'capture' and e.capture and e.capture.image_path %}
+{% set _ = cards.append(e) %}
+{% endif %}
+{% endfor %}
+{% if cards %}
+{% for e in cards %}
+{% set c = e.capture %}
+{% set a = c.analysis %}
+
+<a id="{{ e.anchor }}"></a>
+
+### {{ timecode(e.at_ms) }} · 截图{{ '：' ~ a.title if a and a.title else '' }}
+
+![截图{{ '：' ~ a.title if a and a.title else '' }}]({{ c.image_path }})
+{% if a %}
+
+*类型：{{ kind_labels.get(a.kind, a.kind) }}{{ ' · 解析 Agent：' ~ c.agent_id if c.agent_id else '' }}*
+
+{{ a.summary }}
+{% if a.parts %}
+
+#### 零部件与结构
+
+| 名称 | 位置 | 功能 |
+| --- | --- | --- |
+{% for p in a.parts %}
+| {{ cell(p.name) }} | {{ cell(p.location) }} | {{ cell(p.function) }} |
+{% endfor %}
+{% endif %}
+{% if a.relations %}
+
+#### 结构关系
+
+{% for r in a.relations %}
+- {{ r.from }} → {{ r.to }}：{{ r.description }}
+{% endfor %}
+{% endif %}
+{% if a.formulas %}
+
+#### 公式与推导
+
+{% for f in a.formulas %}
+{% if not loop.first %}
+
+{% endif %}
+$$
+{{ f.latex }}
+$$
+
+{{ f.explanation }}
+{% if f.symbols %}
+
+{% for s in f.symbols %}
+- {{ s }}
+{% endfor %}
+{% endif %}
+{% endfor %}
+{% endif %}
+{% if a.code_blocks %}
+
+#### 代码与功能解读
+
+{% for b in a.code_blocks %}
+{% if not loop.first %}
+
+{% endif %}
+{% set fz = fence_for(b.code) %}
+{{ fz }}{{ b.language }}
+{{ b.code }}
+{{ fz }}
+
+{{ b.explanation }}
+{% endfor %}
+{% endif %}
+{% if a.context_link %}
+
+> **讲解关联**：{{ a.context_link }}
+{% endif %}
+{% if a.evidence_ids %}
+{% set ev = [] %}
+{% for eid in a.evidence_ids %}
+{% set _ = ev.append('[' ~ eid[:8] ~ '](#item-segment-' ~ eid ~ ')' if eid in seg_ids else '`' ~ eid[:8] ~ '`') %}
+{% endfor %}
+
+**证据段**：{{ ev | join('、') }}
+{% endif %}
+{% if a.uncertainties %}
+
+**不确定内容**：
+{% for u in a.uncertainties %}
+- {{ u }}
+{% endfor %}
+{% endif %}
+{% elif c.state == 'failed' %}
+
+> ⚠️ **解析失败**{% if c.error %}：{{ c.error.message | trim('。.') }}。{% endif %}原图与讲解上下文已保留，可在界面重试解析。
+{% else %}
+
+> ⏳ **待解析**。原图与讲解上下文已保留。
+{% endif %}
+{% endfor %}
+{% else %}
+
+（本课暂无截图。）
+{% endif %}
+{% if questions %}
+
+## 待研究问题
+
+{% for q in questions %}
+- {{ q }}
+{% endfor %}
+{% endif %}
+{% if warnings %}
+
+## 警告与缺口
+
+| 代码 | 说明 | 关联 |
+| --- | --- | --- |
+{% for w in warnings %}
+| {{ warning_labels.get(w.code, w.code) }}（{{ w.code }}） | {{ cell(w.message) }} | {{ w.related_id[:8] ~ '…' if w.related_id else '整课' }} |
+{% endfor %}
+{% endif %}
+
+## 完整转写附录
+{% if segments %}
+{% for s in segments %}
+
+<a id="item-segment-{{ s.id }}"></a>
+
+*（{{ lang_labels.get(s.lang, s.lang) }} · {{ source_labels.get(s.source, s.source) }}）* {{ s.text }}
+{% endfor %}
+{% else %}
+
+（本课无定稿转写。）
+{% endif %}
+
+---
+
+*图片以相对路径引用（`images/`），公式为裸 LaTeX（`$$` 包裹），代码围栏自适应长度；本地笔记不渲染流程图。完整逐字转写仅存于上方附录；同步飞书时由导出器从同一笔记模型生成精排版 DocxXML，飞书正文不铺逐字转写。*
