@@ -6,6 +6,57 @@
 
 当前预发布版为 `v1.0.0-beta.1`。开发者可以[下载 main 源码 ZIP](https://github.com/Zizizi-hao/learning-assistant/archive/refs/heads/main.zip) 或按下方说明克隆仓库。该版本标签创建于源码公开之前，因此版本页自动生成的 Source code 压缩包仅含当时的说明。
 
+## 操作演示
+
+[![伴学工作台，左侧显示实时字幕，中间展示截图解析，右侧设置课程和音源](asserts/interface.png)](asserts/interface.png)
+
+以「ROS 入门」为例，展开任一步查看动图。点击图片可以查看原图。
+
+<details>
+<summary><strong>01　开始听课，查看实时字幕</strong></summary>
+
+选择系统音、麦克风或混合音源，输入课程名称，点击「开始听课」。讲解会逐段出现在左侧字幕区。
+
+[![输入课程名称并开始听课，工作台显示实时转写](asserts/01开始记录.gif)](asserts/01开始记录.gif)
+
+</details>
+
+<details>
+<summary><strong>02　框选课件，保存重点画面</strong></summary>
+
+遇到需要回看的图表或公式，点击「框选截图」或按 `Ctrl+Shift+S`。框选后，工作台会把截图和前后的讲解关联起来。
+
+[![框选的课件出现在截图卡片中，系统继续收集后续讲解](asserts/02截图保存.gif)](asserts/02截图保存.gif)
+
+</details>
+
+<details>
+<summary><strong>03　结束听课，生成图文笔记</strong></summary>
+
+点击「结束听课」，等笔记生成后进入「课后笔记」。可以直接查看本地笔记，也可以选择已配置的 Agent 生成汇总。
+
+[![结束听课后打开课后笔记，查看课程信息和截图精讲](asserts/公开版/03听课结束-整理笔记.gif)](asserts/公开版/03听课结束-整理笔记.gif)
+
+</details>
+
+<details>
+<summary><strong>04　回看本地笔记，核对截图和讲解</strong></summary>
+
+在笔记和实时课堂之间切换，对照课件原图、解析结果和转写内容。需要离线保存时，可下载 Markdown 文件或包含原图的 ZIP。
+
+[![切换笔记与课堂视图，对照课件截图、解析表格和原始讲解](asserts/公开版/04笔记内容-本地.gif)](asserts/公开版/04笔记内容-本地.gif)
+
+</details>
+
+<details>
+<summary><strong>05　同步到飞书知识库（可选）</strong></summary>
+
+登录 `lark-cli` 并配置知识库父节点后，点击「同步到飞书」。校验完成后，点击「打开飞书文档」查看摘要、流程图和课件截图。
+
+[![同步笔记并打开飞书文档，浏览核心结论、流程图与截图精讲](asserts/公开版/05将笔记同步到飞书.gif)](asserts/公开版/05将笔记同步到飞书.gif)
+
+</details>
+
 ## 安装要求
 
 - Windows 11 x64，建议使用 Edge 或 Chrome。
