@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { Capture, Note, Segment, ServerEvent, Session, Snapshot, WikiSync } from "../api/types"
+import { groupCaptures } from "../components/presentation"
+import { canAcceptCandidate, canGenerateNote, canRetryCapture } from "./lessonDraft"
 import { applyServerEvent, applySnapshot, clearPartialTranscripts } from "./reduceSession"
 
 const idleNote: Note = {
@@ -135,5 +137,43 @@ describe("课程事件归约", () => {
     expect(merged.view.captures).toHaveLength(1)
     expect(merged.view.captures[0]?.state).toBe("ready")
     expect(merged.view.captures[0]?.analysis?.title).toBe("PID 控制律")
+  })
+
+  it("自动候选合并双信号时只更新同一张卡片，采纳或忽略后角标减少", () => {
+    const candidate: Capture = {
+      ...makeCapture("candidate"), source: "auto", trigger: "visual", trigger_reason: "画面变化", agent_id: null,
+    }
+    const base = applyServerEvent(applySnapshot(makeSnapshot(0)), makeEvent(1, "capture.updated", candidate)).view
+    const both: Capture = { ...candidate, trigger: "both", trigger_reason: "画面变化和语音重点" }
+    const merged = applyServerEvent(base, makeEvent(2, "capture.updated", both)).view
+    expect(groupCaptures(merged.captures)).toEqual({ accepted: [], candidates: [both] })
+
+    const accepted: Capture = { ...both, state: "skipped" }
+    const adopted = applyServerEvent(merged, makeEvent(3, "capture.updated", accepted)).view
+    expect(groupCaptures(adopted.captures)).toEqual({ accepted: [accepted], candidates: [] })
+
+    const dismissed: Capture = { ...both, state: "dismissed", image_path: null, image_url: null }
+    const ignored = applyServerEvent(merged, makeEvent(3, "capture.updated", dismissed)).view
+    expect(groupCaptures(ignored.captures)).toEqual({ accepted: [], candidates: [] })
+    expect(ignored.captures).toEqual([dismissed])
+  })
+
+  it("快照保留候选和已忽略条目，旧截图仍在已采纳组，候选不阻止笔记生成", () => {
+    const snapshot = makeSnapshot(4, { ...makeSession(), state: "ended", end_ms: 45_000 })
+    const legacy = makeCapture("ready")
+    const candidate: Capture = { ...makeCapture("candidate"), id: "candidate", source: "auto" }
+    const dismissed: Capture = { ...makeCapture("dismissed"), id: "dismissed", source: "auto" }
+    snapshot.captures = [legacy, candidate, dismissed]
+    const restored = applySnapshot(snapshot)
+    expect(groupCaptures(restored.captures)).toEqual({ accepted: [legacy], candidates: [candidate] })
+    expect(canRetryCapture(restored, candidate)).toBe(false)
+    expect(canRetryCapture(restored, dismissed)).toBe(false)
+    expect(canGenerateNote(restored)).toBe(true)
+    expect(canAcceptCandidate(restored, candidate)).toBe(true)
+    expect(canAcceptCandidate({ ...restored, session: { ...restored.session, state: "stopping" } }, candidate)).toBe(false)
+    expect(canAcceptCandidate({ ...restored, note: { ...restored.note, state: "generating" } }, candidate)).toBe(false)
+    expect(canAcceptCandidate({ ...restored, syncs: [{
+      id: "sync", target_id: "target", note_hash: "hash", state: "creating", url: null, error: null,
+    }] }, candidate)).toBe(false)
   })
 })

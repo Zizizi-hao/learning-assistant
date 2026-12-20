@@ -1,4 +1,4 @@
-import type { Analysis, AudioMode, CaptureState, NoteState, Segment, SessionState, SyncState } from "../api/types"
+import type { Analysis, AudioMode, Capture, CaptureState, NoteState, Segment, SessionState, SyncState } from "../api/types"
 
 export const sessionLabels: Record<SessionState, string> = {
   recording: "听课中", stopping: "收尾中", ended: "已结束", interrupted: "已中断",
@@ -7,6 +7,14 @@ export const sessionLabels: Record<SessionState, string> = {
 export const captureLabels: Record<CaptureState, string> = {
   selecting: "正在框选", waiting_context: "等待后续讲解", analyzing: "解析中", ready: "解析完成",
   failed: "解析失败", cancelled: "框选已取消", skipped: "待解析",
+  candidate: "待采纳", dismissed: "已忽略",
+}
+
+export function groupCaptures(captures: Capture[]) {
+  return {
+    accepted: captures.filter((capture) => capture.state !== "candidate" && capture.state !== "dismissed"),
+    candidates: captures.filter((capture) => capture.state === "candidate"),
+  }
 }
 
 export const noteLabels: Record<NoteState, string> = {

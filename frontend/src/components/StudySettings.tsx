@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react"
-import type { Agent, AudioMode, Catalog, Device, Session } from "../api/types"
+import type { Agent, AudioMode, AutoCapture, Catalog, Device, Session } from "../api/types"
 import { defaultDeviceId, draftFromSession, isScreenshotAgent, type LessonDraft } from "../state/lessonDraft"
 import { audioLabels } from "./presentation"
 
@@ -8,11 +8,17 @@ type SettingsProps = {
   catalog: Catalog | null
   session: Session | undefined
   disabled: boolean
+  autoCapture: AutoCapture | null
+  autoCaptureError: string | null
+  selecting: boolean
+  configuringMonitor: boolean
   changeDraft: (changes: Partial<LessonDraft>) => void
   onRefreshDevices: () => void
   onRefreshAgents: () => void
   onSaveLesson: () => void
   onSaveTarget: (parent: string, spaceId: string) => Promise<boolean>
+  onConfigureMonitor: (change: "select" | "clear" | boolean) => void
+  onRefreshMonitor: () => void
 }
 
 const modes: AudioMode[] = ["system", "mic", "mix"]
@@ -103,8 +109,60 @@ export function StudySettings(props: SettingsProps) {
           </button>
         )}
       </div>
+      <AutoCaptureSettings status={props.autoCapture} error={props.autoCaptureError}
+        disabled={disabled} selecting={props.selecting} configuring={props.configuringMonitor}
+        onConfigure={props.onConfigureMonitor} onRefresh={props.onRefreshMonitor} />
       <WikiSettings catalog={catalog} disabled={disabled} onSave={props.onSaveTarget} />
     </aside>
+  )
+}
+
+const autoCaptureLabels: Record<AutoCapture["state"], string> = {
+  disabled: "已关闭", armed: "等待开课", monitoring: "监视中",
+  paused: "监视已暂停", limit: "本课已达 60 张上限",
+}
+
+function AutoCaptureSettings({ status, error, disabled, selecting, configuring, onConfigure, onRefresh }: {
+  status: AutoCapture | null; error: string | null; disabled: boolean; selecting: boolean; configuring: boolean
+  onConfigure: SettingsProps["onConfigureMonitor"]; onRefresh: SettingsProps["onRefreshMonitor"]
+}) {
+  const region = status?.region
+  const unavailable = disabled || !status || Boolean(error)
+  const tone = status?.state === "monitoring" ? "status-ok"
+    : status?.state === "paused" || status?.state === "limit" ? "status-warning" : ""
+  return (
+    <div className="settings-group monitor-settings">
+      <div className="group-heading">
+        <h3>自动候选截图</h3>
+        {status && !error && <span className={`status ${tone}`}>{autoCaptureLabels[status.state]}</span>}
+      </div>
+      <p className="field-hint">固定监视区域</p>
+      {region ? (
+        <p className="monitor-region">{region.width} × {region.height} 像素 · ({region.left}, {region.top})</p>
+      ) : <p className="field-hint">尚未框选监视区域。</p>}
+      <div className="monitor-actions">
+        <button className="button" type="button" disabled={unavailable || selecting}
+          onClick={() => onConfigure("select")}>{region ? "重选监视区域" : "框选监视区域"}</button>
+        {region && <button className="text-button" type="button" disabled={unavailable} onClick={() => onConfigure("clear")}>清除</button>}
+      </div>
+      <label className="monitor-toggle">
+        <input type="checkbox" checked={status?.enabled ?? false} disabled={unavailable || (!region && !status?.enabled)}
+          aria-describedby="auto-capture-desktop-hint"
+          onChange={(event) => onConfigure(event.target.checked)} />
+        <span>启用自动候选截图</span>
+      </label>
+      <p className="field-hint" id="auto-capture-desktop-hint">按固定桌面坐标采集当前可见画面。窗口遮挡或切换时，候选截图可能包含其他内容。</p>
+      {configuring && <p className="field-hint" role="status">正在更新监视设置…</p>}
+      {error ? (
+        <div className="monitor-actions">
+          <p className="inline-error" role="status">监视状态读取失败。{error}</p>
+          <button className="text-button" type="button" disabled={disabled} onClick={onRefresh}>重新读取</button>
+        </div>
+      ) : status?.message ? <p className={tone === "status-warning" ? "inline-error" : "field-hint"} role="status">{status.message}</p>
+        : status?.state === "paused" ? <p className="inline-error" role="status">请重新框选监视区域。</p>
+          : !status ? <p className="field-hint" role="status">正在读取监视状态…</p> : null}
+      <p className="field-hint">视觉变化与语音重点均在本地检测。候选截图等待人工采纳后才可解析或加入笔记。</p>
+    </div>
   )
 }
 

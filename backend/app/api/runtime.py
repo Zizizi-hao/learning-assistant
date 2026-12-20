@@ -1,23 +1,32 @@
 import asyncio
+from collections import deque
 from concurrent.futures import TimeoutError as ThreadTimeout
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from io import BytesIO
 import logging
 from pathlib import Path
+import sqlite3
 from time import monotonic
 from uuid import uuid4
+
+from PIL import Image
 
 from app.agents import AgentRegistry
 from app.asr import Transcriber, WhisperDecoder
 from app.audio import AudioCapture, AudioUnavailable, WasapiDevices
-from app.capture import SelectionError, select_image
+from app.capture import SelectionError, select_image, select_region
+from app.capture.monitor import (
+    CANDIDATE_LIMIT, SAMPLE_INTERVAL_S, CandidateEngine, TopologyChanged, frame_features,
+    sample_desktop, validate_region,
+)
 from app.config import API_PREFIX, CLOCK_INTERVAL_S, FINALIZE_TIMEOUT_S, MODEL_REPO, Settings
 from app.exporter import NoteExporter, WikiClient, WikiError, WikiSync
 from app.models import (
-    Capture, CaptureState, Choice, Clock, Event, NoteState, Problem, Session,
+    AutoCapture, Capture, CaptureState, Choice, Clock, Event, NoteState, Problem, Session,
     SessionState, SyncState, utc_now,
 )
 from app.pipeline import Pipeline
-from app.storage import Store, capture_file
+from app.storage import Store, atomic_write, capture_file
 from .contracts import APIError, Health, conflict, not_found
 from .idempotency import Accepted, IdempotentWrite
 
@@ -36,6 +45,8 @@ class Live:
     analysis: asyncio.Task | None = None
     finishing: asyncio.Task | None = None
     callbacks_enabled: bool = False
+    auto_engine: CandidateEngine = field(default_factory=CandidateEngine)
+    speech_signals: deque = field(default_factory=deque)
 
 
 def ensure_quiet(snapshot, *, captures: bool = True) -> None:
@@ -49,6 +60,7 @@ class Runtime:
     def __init__(
         self, settings: Settings, *, decoder_factory=WhisperDecoder, audio_factory=AudioCapture,
         worker_factory=Transcriber, selector=select_image, devices=None, agents=None, wiki_client=None,
+        region_selector=select_region, desktop_sampler=sample_desktop, region_validator=validate_region,
     ):
         self.settings = settings
         self.store = Store(settings.database)
@@ -63,6 +75,15 @@ class Runtime:
         self._open_audio = audio_factory
         self._open_worker = worker_factory
         self._selector = selector
+        self._region_selector = region_selector
+        self._desktop_sampler = desktop_sampler
+        self._region_validator = region_validator
+        self.auto_capture = AutoCapture(region=self.store.read(lambda rd: rd.monitor_region()))
+        self._auto_epoch = 0
+        self._auto_paused = False
+        self._region_selecting = False
+        self._region_selection_task: asyncio.Task | None = None
+        self._region_cancelled = False
         self._tasks: set[asyncio.Task] = set()
         self._subscribers: dict[str, set[asyncio.Queue]] = {}
         self.live: Live | None = None
@@ -85,6 +106,8 @@ class Runtime:
 
     async def start(self) -> None:
         recovered = await self.store.write(lambda tx: tx.recover())
+        for sid, cid in self.store.read(lambda rd: rd.dismissed_images()):
+            await self._delete_image(sid, cid)
         completed = [
             session for session in self.store.read(lambda rd: rd.sessions())
             if session.state in (SessionState.ENDED, SessionState.INTERRUPTED)
@@ -198,8 +221,13 @@ class Runtime:
             return
 
     async def _on_segment(self, live: Live, segment) -> None:
+        arrived = monotonic()
+        epoch = self._auto_epoch
+        monitoring = self._monitor_active(live)
         if live.callbacks_enabled:
             await self.store.write(lambda tx: tx.add_segment(live.sid, segment, self.now(live.sid)))
+            if monitoring and self._auto_epoch == epoch and self._monitor_active(live):
+                live.speech_signals.append((segment.text, arrived))
 
     async def _on_gap(self, live: Live, gap) -> None:
         if live.callbacks_enabled:
@@ -252,7 +280,11 @@ class Runtime:
                 reply, _ = await accept(create)
                 self.live = live
                 live.callbacks_enabled = True
+                if self.auto_capture.enabled and not self._auto_paused:
+                    await self._check_region(self.auto_capture.region)
+                self._refresh_auto()
                 live.maintenance = self.spawn(self._maintain(live))
+                self.spawn(self._monitor(live))
                 return reply
             except BaseException:
                 if live.audio is not None:
@@ -279,6 +311,222 @@ class Runtime:
             live.analysis = self.spawn(self.pipeline.process_ready(
                 live.sid, finalized, lambda: self.now(live.sid),
             ))
+
+    def _auto_status(self, enabled: bool, region) -> AutoCapture:
+        live = self.live
+        state, message = "disabled", None
+        if enabled:
+            if self._auto_paused:
+                state, message = "paused", "显示器拓扑变化或无法核验，请重新框选监视区域。"
+            elif live is None or live.finishing is not None:
+                state = "armed"
+            elif live.auto_engine.count >= CANDIDATE_LIMIT:
+                state, message = "limit", "本课已达到 60 张自动候选截图上限。"
+            else:
+                state = "monitoring"
+        return AutoCapture(enabled=enabled, region=region, state=state, message=message)
+
+    def _publish_auto(self, status: AutoCapture) -> None:
+        if status != self.auto_capture:
+            self.auto_capture = status
+            if self.live is not None:
+                self._temporary(self.live.sid, "auto_capture.updated", self.now(self.live.sid), status)
+
+    def _refresh_auto(self) -> None:
+        self._publish_auto(self._auto_status(self.auto_capture.enabled, self.auto_capture.region))
+
+    def _reset_auto_signals(self) -> None:
+        self._auto_epoch += 1
+        if self.live is not None:
+            self.live.auto_engine.reset_signals()
+            self.live.speech_signals.clear()
+
+    def _monitor_active(self, live: Live) -> bool:
+        return (self.live is live and live.finishing is None and self.auto_capture.enabled
+                and self.auto_capture.region is not None and not self._auto_paused and not self._region_selecting
+                and (live.selection is None or live.selection.done()))
+
+    async def _check_region(self, region) -> None:
+        try:
+            await asyncio.to_thread(self._region_validator, region)
+        except TopologyChanged:
+            self._auto_paused = True
+            self._reset_auto_signals()
+
+    async def configure_auto(self, enabled: bool, accept):
+        async with self.control:
+            if enabled and self.auto_capture.region is None:
+                raise conflict("请先框选监视区域。")
+            if enabled and not self._auto_paused:
+                await self._check_region(self.auto_capture.region)
+            status = self._auto_status(enabled, self.auto_capture.region)
+            reply, _ = await accept(lambda _: Accepted(status))
+            if enabled != self.auto_capture.enabled:
+                self._reset_auto_signals()
+            self._publish_auto(status)
+            return reply
+
+    async def choose_region(self, accept):
+        async with self.control:
+            live = self.live
+            if self._region_selecting or (live and live.selection and not live.selection.done()):
+                raise APIError(409, "CAPTURE_BUSY", "已有正在运行的框选，请先完成或取消。", True)
+            self._region_selecting = True
+            self._region_cancelled = False
+            self._reset_auto_signals()
+            self._region_selection_task = asyncio.create_task(self._region_selector())
+        try:
+            try:
+                region = await self._region_selection_task
+            except asyncio.CancelledError:
+                if not self._region_cancelled:
+                    raise
+                region = None
+            except (SelectionError, OSError) as exc:
+                raise APIError(500, "INTERNAL", "无法完成监视区域框选，请重试。", True) from exc
+            async with self.control:
+                if region is None or self._region_cancelled:
+                    return (await accept(lambda _: Accepted(self.auto_capture)))[0]
+                self._auto_paused = False
+                await self._check_region(region)
+                status = self._auto_status(self.auto_capture.enabled, region)
+
+                def change(tx):
+                    tx.set_monitor_region(region)
+                    return Accepted(status)
+
+                reply, _ = await accept(change)
+                self._publish_auto(status)
+                return reply
+        finally:
+            self._region_selecting = False
+            self._region_selection_task = None
+            self._reset_auto_signals()
+
+    def _cancel_region_selection(self) -> None:
+        if self._region_selection_task is not None:
+            self._region_cancelled = True
+            self._region_selection_task.cancel()
+
+    async def clear_region(self, accept):
+        async with self.control:
+            if self._region_selecting:
+                raise APIError(409, "CAPTURE_BUSY", "请先完成或取消当前框选。", True)
+            status = AutoCapture()
+
+            def change(tx):
+                tx.set_monitor_region(None)
+                return Accepted(status)
+
+            reply, _ = await accept(change)
+            self._auto_paused = False
+            self._reset_auto_signals()
+            self._publish_auto(status)
+            return reply
+
+    async def _monitor(self, live: Live) -> None:
+        while self.live is live and live.finishing is None:
+            started = monotonic()
+            if self._monitor_active(live):
+                epoch = self._auto_epoch
+                region = self.auto_capture.region
+                try:
+                    sample = await asyncio.to_thread(self._desktop_sampler, region)
+                except TopologyChanged:
+                    if epoch == self._auto_epoch and self._monitor_active(live):
+                        self._auto_paused = True
+                        self._reset_auto_signals()
+                        self._refresh_auto()
+                except (OSError, RuntimeError, ValueError):
+                    if epoch == self._auto_epoch:
+                        live.auto_engine.discard_frame()
+                else:
+                    if epoch == self._auto_epoch and self._monitor_active(live):
+                        await self._monitor_sample(live, sample, epoch)
+            await asyncio.sleep(max(0, SAMPLE_INTERVAL_S - (monotonic() - started)))
+
+    async def _monitor_sample(self, live: Live, sample, epoch: int) -> None:
+        engine = live.auto_engine
+        while live.speech_signals:
+            text, arrived = live.speech_signals.popleft()
+            upgrade = engine.speech(text, arrived)
+            if upgrade is not None:
+                await self._upgrade_candidate(live, upgrade, epoch)
+                if epoch != self._auto_epoch or not self._monitor_active(live):
+                    return
+        proposal = engine.sample(sample.features, sample.captured_ns / 1_000_000_000)
+        if proposal is None:
+            return
+        if proposal.existing_id is not None:
+            await self._upgrade_candidate(live, proposal, epoch)
+            return
+
+        def encode():
+            buffer = BytesIO()
+            sample.image.save(buffer, format="PNG")
+            return buffer.getvalue()
+
+        sid, cid = live.sid, str(uuid4())
+        path = capture_file(self.settings.sessions_dir, sid, cid)
+        at_ms = live.audio.clock.at(sample.captured_ns)
+        saved = False
+        try:
+            data = await asyncio.to_thread(encode)
+            if epoch != self._auto_epoch or not self._monitor_active(live):
+                return
+            writing = asyncio.create_task(asyncio.to_thread(atomic_write, path, data))
+            try:
+                await asyncio.shield(writing)
+            except asyncio.CancelledError:
+                await asyncio.gather(writing, return_exceptions=True)
+                raise
+            async with self.control:
+                if epoch != self._auto_epoch or not self._monitor_active(live):
+                    return
+
+                def insert(tx):
+                    session = tx.session(sid)
+                    if session.state != SessionState.RECORDING:
+                        return False
+                    capture = Capture(
+                        id=cid, state=CaptureState.CANDIDATE, source="auto", trigger=proposal.trigger,
+                        trigger_reason=proposal.reason, agent_id=None, window=session.window,
+                        at_ms=at_ms, width=sample.image.width, height=sample.image.height,
+                        image_path=f"images/{cid}.png", image_url=f"{API_PREFIX}/sessions/{sid}/captures/{cid}/image",
+                        context=None, analysis=None, error=None,
+                    )
+                    tx.put_capture(sid, capture, self.now(sid))
+                    return True
+
+                saved = await self.store.write(insert)
+                if saved:
+                    engine.commit(proposal, cid)
+                    self._refresh_auto()
+        except (OSError, ValueError, sqlite3.Error):
+            _log.warning("无法保存自动候选截图")
+        finally:
+            if not saved:
+                await self._delete_image(sid, cid)
+
+    async def _upgrade_candidate(self, live: Live, proposal, epoch: int) -> None:
+        async with self.control:
+            if epoch != self._auto_epoch or not self._monitor_active(live):
+                return
+            cid = proposal.existing_id
+
+            def update(tx):
+                capture = tx.capture(live.sid, cid)
+                if capture is None or capture.state != CaptureState.CANDIDATE:
+                    return False
+                tx.put_capture(live.sid, capture.model_copy(update={
+                    "trigger": "both", "trigger_reason": proposal.reason,
+                }), self.now(live.sid))
+                return True
+
+            if await self.store.write(update):
+                live.auto_engine.commit(proposal, cid)
+            else:
+                live.auto_engine.close_candidate(cid)
 
     async def patch(self, sid: str, request, accept):
         fields = request.model_fields_set
@@ -326,6 +574,9 @@ class Runtime:
 
             response, _ = await accept(change)
             live.finishing = self.spawn(self._finish(live, stopping))
+            self._cancel_region_selection()
+            self._reset_auto_signals()
+            self._refresh_auto()
             return response
 
     async def interrupt(self, live: Live, code: str) -> None:
@@ -346,6 +597,9 @@ class Runtime:
             })
             await self.store.write(lambda tx: tx.update_session(interrupted, end_ms))
             live.finishing = self.spawn(self._finish(live, interrupted))
+            self._cancel_region_selection()
+            self._reset_auto_signals()
+            self._refresh_auto()
 
     async def _finish(self, live: Live, frozen: Session) -> None:
         sid, end_ms = frozen.id, frozen.end_ms
@@ -418,7 +672,7 @@ class Runtime:
                     raise not_found()
                 if session.state != SessionState.RECORDING or live is None or live.sid != sid:
                     raise conflict()
-                if tx.selecting(sid) is not None:
+                if self._region_selecting or tx.selecting(sid) is not None:
                     raise APIError(409, "CAPTURE_BUSY", "已有正在运行的框选，请先完成或取消。", True)
                 capture = Capture(
                     id=cid, state=CaptureState.SELECTING, agent_id=session.agent.id if session.agent else None,
@@ -429,6 +683,7 @@ class Runtime:
                 return Accepted(capture, 202)
 
             reply, _ = await accept(reserve)
+            self._reset_auto_signals()
             live.selection = self.spawn(self._select(live, cid))
             return reply
 
@@ -436,9 +691,18 @@ class Runtime:
         sid = live.sid
         path = capture_file(self.settings.sessions_dir, sid, cid)
         image = None
+        features = None
         error = None
         try:
             image = await self._selector(path, live.audio.clock)
+            if image is not None:
+                def read_features():
+                    with Image.open(path) as picture:
+                        return frame_features(picture)
+                try:
+                    features = await asyncio.to_thread(read_features)
+                except (OSError, ValueError):
+                    _log.warning("无法读取手动截图特征")
         except asyncio.CancelledError:
             pass
         except (SelectionError, OSError):
@@ -464,6 +728,8 @@ class Runtime:
             return saved
 
         saved = await self.store.write(finish)
+        if saved and features is not None:
+            live.auto_engine.remember(features)
         if not saved:
             await asyncio.to_thread(path.unlink, missing_ok=True)
 
@@ -498,6 +764,80 @@ class Runtime:
             if session.end_ms is not None:
                 self.spawn(self.pipeline.process_ready(sid, session.end_ms, lambda: session.end_ms))
             return reply
+
+    async def accept_capture(self, sid: str, cid: str, agent: Choice | None, accept):
+        await self._validate_choice(agent)
+        async with self.control:
+            at_ms = self.now(sid)
+
+            def reserve(tx):
+                snapshot = tx.snapshot(sid)
+                capture = tx.capture(sid, cid)
+                if snapshot is None or capture is None:
+                    raise not_found()
+                if capture.state != CaptureState.CANDIDATE or capture.image_path is None:
+                    raise conflict("该截图已处理。")
+                if snapshot.session.state == SessionState.STOPPING or sid in self._recovering or (
+                    self.live is not None and self.live.sid == sid and self.live.finishing is not None
+                ):
+                    raise conflict()
+                ensure_quiet(snapshot, captures=False)
+                capture = capture.model_copy(update={
+                    "state": CaptureState.WAITING_CONTEXT if agent else CaptureState.SKIPPED,
+                    "agent_id": agent.id if agent else None,
+                })
+                tx.put_capture(sid, capture, at_ms)
+                if snapshot.note.hash is not None and snapshot.note.state != NoteState.STALE:
+                    tx.put_note(sid, snapshot.note.model_copy(update={"state": NoteState.STALE}), at_ms)
+                return Accepted(capture, 202 if agent else 200, snapshot.session)
+
+            reply, session = await accept(reserve)
+            if self.live is not None and self.live.sid == sid:
+                self.live.auto_engine.close_candidate(cid)
+            if agent is not None and session.end_ms is not None:
+                self.spawn(self.pipeline.process_ready(sid, session.end_ms, lambda: session.end_ms))
+            return reply
+
+    async def _delete_image(self, sid: str, cid: str) -> None:
+        path = capture_file(self.settings.sessions_dir, sid, cid)
+        try:
+            await asyncio.to_thread(path.unlink, missing_ok=True)
+        except OSError:
+            _log.warning("无法清理已忽略截图，服务重启时将重试。")
+
+    async def dismiss_candidates(self, sid: str, accept, cid: str | None = None):
+        async with self.control:
+            at_ms = self.now(sid)
+
+            def change(tx):
+                snapshot = tx.snapshot(sid)
+                if snapshot is None:
+                    raise not_found()
+                if cid is not None:
+                    item = tx.capture(sid, cid)
+                    if item is None:
+                        raise not_found()
+                    if item.state != CaptureState.CANDIDATE:
+                        raise conflict("该截图已处理。")
+                    candidates = [item]
+                else:
+                    candidates = [item for item in snapshot.captures if item.state == CaptureState.CANDIDATE]
+                dismissed = []
+                for item in candidates:
+                    item = item.model_copy(update={
+                        "state": CaptureState.DISMISSED, "image_path": None, "image_url": None,
+                    })
+                    tx.put_capture(sid, item, at_ms)
+                    dismissed.append(item)
+                return Accepted(dismissed[0] if cid is not None else {"dismissed": len(dismissed)}, value=dismissed)
+
+            reply, dismissed = await accept(change)
+            if self.live is not None and self.live.sid == sid:
+                for item in dismissed:
+                    self.live.auto_engine.close_candidate(item.id)
+        for item in dismissed:
+            await self._delete_image(sid, item.id)
+        return reply
 
     async def generate(self, sid: str, request, accept):
         await self._validate_choice(request.agent, synthesis=True)
@@ -546,7 +886,7 @@ class Runtime:
 
     def image(self, sid: str, cid: str) -> Path:
         capture = self.store.read(lambda rd: rd.capture(sid, cid))
-        if capture is None or capture.image_path is None:
+        if capture is None or capture.image_path is None or capture.state == CaptureState.DISMISSED:
             raise not_found()
         path = capture_file(self.settings.sessions_dir, sid, cid)
         if not path.is_file() or not path.resolve().is_relative_to(self.settings.sessions_dir.resolve()):

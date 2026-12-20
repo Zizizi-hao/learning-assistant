@@ -16,10 +16,10 @@ from app.exporter.docxxml import DocxXML, note_title, render_docx
 from app.exporter.notes import screenshot_time_label
 from app.exporter.wiki import WikiError, parent_token
 from app.models import (
-    AgentRequest, Analysis, Audio, Capture, CaptureState, Choice, Context, Material, Note, NoteState,
-    Segment, Session, Snapshot, Sync, Synthesis, Window,
+    AgentRequest, Analysis, Audio, Capture, CaptureState, Choice, Context, Entry, Material, Note, NoteState,
+    Segment, Session, Snapshot, Sync, Synthesis, Warning, Window,
 )
-from app.pipeline import Pipeline, synthesis_material
+from app.pipeline import Pipeline, local_warnings, synthesis_material
 from app.storage import Store, atomic_write, capture_file, note_digest
 
 
@@ -73,6 +73,40 @@ def sample_snapshot():
         session=state, seq=3, elapsed_ms=2000, segments=[segment], gaps=[], captures=[capture],
         note=Note.idle(), syncs=[],
     )
+
+
+def test_unaccepted_candidates_cannot_enter_any_export(tmp_path):
+    snapshot = sample_snapshot()
+    formal = snapshot.captures[0]
+    cid = uid()
+    candidate = formal.model_copy(update={
+        "id": cid, "state": CaptureState.CANDIDATE, "source": "auto", "trigger": "visual",
+        "trigger_reason": "画面变化后已稳定", "image_path": f"images/{cid}.png",
+        "image_url": f"/api/v1/sessions/{snapshot.session.id}/captures/{cid}/image",
+        "analysis": None, "context": None, "agent_id": None,
+    })
+    dismissed = candidate.model_copy(update={"id": uid(), "state": CaptureState.DISMISSED,
+                                             "image_path": None, "image_url": None})
+    snapshot.captures.extend([candidate, dismissed])
+    assert len(synthesis_material(snapshot)[0].cards) == 1
+    assert not local_warnings(snapshot)
+    document = build_document(snapshot, sample_synthesis(), [])
+    assert document.captures == [formal]
+    for capture in (formal, candidate, dismissed):
+        atomic_write(capture_file(tmp_path, snapshot.session.id, capture.id), b"synthetic")
+    exporter = NoteExporter(tmp_path)
+    clean = exporter.save(document)
+    document.captures.extend([candidate, dismissed])
+    for capture in (candidate, dismissed):
+        document.timeline.append(Entry(at_ms=capture.at_ms, time="00:00", anchor=f"item-capture-{capture.id}",
+                                       kind="capture", capture=capture, segment=None))
+        document.warnings.append(Warning(code="CAPTURE_INCOMPLETE", message="未采纳候选", related_id=capture.id))
+    mixed = exporter.save(document)
+    assert mixed.digest == clean.digest and mixed.markdown == clean.markdown
+    with ZipFile(BytesIO(mixed.zip_bytes())) as archive:
+        assert set(archive.namelist()) == {"note.md", formal.image_path}
+    xml = render_docx(document, clean.directory)
+    assert xml.images == 1 and cid not in xml.content and "未采纳候选" not in xml.content
 
 
 def test_codex_probe_arguments_json_contract_and_evidence(tmp_path):

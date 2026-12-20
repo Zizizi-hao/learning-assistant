@@ -13,7 +13,7 @@ from uuid import uuid4
 from app.config import IDEMPOTENCY_TTL_S
 from app.models import (
     Capture, CaptureState, Context, Event, EventType, Gap, Note, NoteState, Problem,
-    Resource, Segment, Session, SessionState, Snapshot, Sync, SyncState, Target,
+    Region, Resource, Segment, Session, SessionState, Snapshot, Sync, SyncState, Target,
 )
 
 T = TypeVar("T")
@@ -88,6 +88,12 @@ class Reader:
             "SELECT payload FROM captures WHERE session_id = ? AND state = 'selecting'", (sid,)
         ).fetchone()
         return self._capture(sid, row[0]) if row else None
+
+    def monitor_region(self) -> Region | None:
+        return self._model(Region, "SELECT payload FROM auto_capture_region WHERE id = 1")
+
+    def dismissed_images(self) -> list[tuple[str, str]]:
+        return self._db.execute("SELECT session_id, id FROM captures WHERE state = 'dismissed'").fetchall()
 
     def note(self, sid: str) -> Note | None:
         return self._model(Note, "SELECT payload FROM notes WHERE session_id = ?", sid)
@@ -182,10 +188,24 @@ class Reader:
                FROM idempotency WHERE key = ? AND created_at > ?""",
             (key, cutoff),
         ).fetchone()
-        return IdempotentResponse(*row[:4], json.loads(row[4])) if row else None
+        if row is None:
+            return None
+        body = json.loads(row[4])
+        if row[0] == "POST" and (row[1].endswith("/captures") or row[1].endswith("/analyze")):
+            body.setdefault("source", "manual")
+            body.setdefault("trigger", None)
+            body.setdefault("trigger_reason", None)
+        return IdempotentResponse(*row[:4], body)
 
 
 class Transaction(Reader):
+    def set_monitor_region(self, region: Region | None) -> None:
+        if region is None:
+            self._db.execute("DELETE FROM auto_capture_region WHERE id = 1")
+        else:
+            self._db.execute("INSERT INTO auto_capture_region VALUES (1, ?) "
+                             "ON CONFLICT(id) DO UPDATE SET payload = excluded.payload", (region.model_dump_json(),))
+
     def _emit(self, sid: str, event_type: EventType, at_ms: int, data: Resource) -> Event:
         seq = self._db.execute(
             """UPDATE sessions SET seq = seq + 1, elapsed_ms = max(elapsed_ms, ?)

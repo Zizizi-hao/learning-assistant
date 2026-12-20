@@ -1,9 +1,13 @@
 import {
+  acceptCandidate,
+  clearMonitorRegion,
   createCapture,
   createNote,
   createSession,
   createSync,
   describeError,
+  dismissCandidate,
+  dismissCandidates,
   fetchAgents,
   fetchDevices,
   fetchHealth,
@@ -11,13 +15,16 @@ import {
   patchSession,
   retryCaptureAnalysis,
   saveWikiTarget,
+  selectMonitorRegion,
+  setAutoCaptureEnabled,
   stopSession,
 } from "../api/client"
-import type { Catalog, PatchRequest, Session, Snapshot, StudyView } from "../api/types"
+import type { AutoCapture, Catalog, PatchRequest, Session, Snapshot, StudyView } from "../api/types"
 import {
   buildAudio,
   buildChoice,
   buildWindow,
+  canAcceptCandidate,
   canGenerateNote,
   canRetryCapture,
   canSyncNote,
@@ -41,6 +48,7 @@ export type ActionContext = {
   updateCatalog: (update: (catalog: Catalog) => Catalog) => void
   setSessions: (sessions: Session[]) => void
   clearLocalSession: () => void
+  refreshAutoCapture: (initial?: AutoCapture) => Promise<void>
 }
 
 export async function runPatchLesson(context: ActionContext): Promise<void> {
@@ -173,6 +181,64 @@ export async function runRetryAnalysis(context: ActionContext, captureId: string
     context.setBanner(describeError(error))
   } finally {
     context.unlock("retry")
+  }
+}
+
+export async function runAcceptCandidate(context: ActionContext, captureId: string, analyze: boolean): Promise<void> {
+  const view = context.getView()
+  const capture = view?.captures.find((item) => item.id === captureId)
+  if (!view || !capture || !canAcceptCandidate(view, capture)) {
+    context.setBanner("这张候选截图现在不能采纳，请稍后重试。")
+    return
+  }
+  const agent = analyze ? buildChoice(context.getDraft().agentId) : null
+  if (analyze) {
+    const message = validateAgentChoice(agent?.id ?? "", context.getCatalog()?.agents ?? [])
+    if (!agent || message) {
+      context.setBanner(message ?? "采纳并解析前请先选择一个可发送的本机 Agent。")
+      return
+    }
+  }
+  if (!context.tryLock("accept")) return
+  context.setBanner(null)
+  try {
+    await acceptCandidate(view.session.id, captureId, agent)
+    await refreshCurrent(context, view.session.id)
+  } catch (error) {
+    context.setBanner(describeError(error))
+  } finally {
+    context.unlock("accept")
+  }
+}
+
+export async function runDismissCandidates(context: ActionContext, captureId?: string): Promise<void> {
+  const view = context.getView()
+  if (!view?.captures.some((capture) => capture.state === "candidate" && (!captureId || capture.id === captureId))) return
+  if (!context.tryLock("dismiss")) return
+  context.setBanner(null)
+  try {
+    if (captureId) await dismissCandidate(view.session.id, captureId)
+    else await dismissCandidates(view.session.id)
+    await refreshCurrent(context, view.session.id)
+  } catch (error) {
+    context.setBanner(describeError(error))
+  } finally {
+    context.unlock("dismiss")
+  }
+}
+
+export async function runConfigureAutoCapture(context: ActionContext, change: "select" | "clear" | boolean): Promise<void> {
+  if (!context.tryLock("auto-capture")) return
+  context.setBanner(null)
+  try {
+    const updated = change === "select" ? await selectMonitorRegion()
+      : change === "clear" ? await clearMonitorRegion() : await setAutoCaptureEnabled(change)
+    await context.refreshAutoCapture(updated)
+  } catch (error) {
+    context.setBanner(describeError(error))
+    await context.refreshAutoCapture()
+  } finally {
+    context.unlock("auto-capture")
   }
 }
 

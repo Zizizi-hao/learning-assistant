@@ -40,6 +40,14 @@ class Analyze(Resource):
     agent: Choice
 
 
+class AcceptCapture(Resource):
+    agent: Choice | None
+
+
+class AutoCaptureRequest(Resource):
+    enabled: bool
+
+
 class Generate(Resource):
     agent: Choice | None
 

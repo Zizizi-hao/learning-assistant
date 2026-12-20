@@ -12,7 +12,7 @@ pystray==0.19.5 and six==1.17.0. Use the Windows x64 wheels and Inno Setup 7.1.1
 [CmdletBinding()]
 param(
     [ValidatePattern('^\d+\.\d+\.\d+(-[a-z]+\.\d+)?$')]
-    [string]$Version = '1.0.0-beta.1',
+    [string]$Version = '1.0.1',
     [string]$Python,
     [string]$Iscc
 )

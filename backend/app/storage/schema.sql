@@ -40,6 +40,11 @@ CREATE TABLE IF NOT EXISTS captures (
 CREATE INDEX IF NOT EXISTS capture_position ON captures (session_id, at_ms, id);
 CREATE UNIQUE INDEX IF NOT EXISTS active_capture ON captures ((1)) WHERE state = 'selecting';
 
+CREATE TABLE IF NOT EXISTS auto_capture_region (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    payload TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS notes (
     session_id TEXT PRIMARY KEY REFERENCES sessions(id) ON DELETE CASCADE,
     payload TEXT NOT NULL

@@ -36,10 +36,18 @@ Thumbs.db
 /screenshots/
 /notes/
 /exports/
+/docs/probes/
+/docs/reviews/
 /eval/e2e-report.md
+/eval/auto-capture-report.md
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
+# Keep recordings with visible course or transcript IDs out of Git.
+# README uses the redacted copies in asserts/公开版/.
+/asserts/03听课结束-整理笔记.gif
+/asserts/04笔记内容-本地.gif
+/asserts/05将笔记同步到飞书.gif
 *.wav
 *.flac
 *.mp3

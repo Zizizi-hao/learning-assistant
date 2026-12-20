@@ -8,7 +8,7 @@ import tempfile
 
 from app.audio.frames import LessonClock
 from app.config import SELECT_TIMEOUT_S
-from app.models import Capture, Context
+from app.models import Capture, Context, Region
 from app.storage import Reader
 
 
@@ -21,6 +21,33 @@ class SelectedImage:
     at_ms: int
     width: int
     height: int
+
+
+async def select_region(*, timeout: float = SELECT_TIMEOUT_S, spawn=asyncio.create_subprocess_exec) -> Region | None:
+    process = await spawn(sys.executable, "-m", "app.capture.selector", "--region", str(timeout),
+                          stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+    try:
+        try:
+            output, _ = await asyncio.wait_for(process.communicate(), timeout + 1)
+        except TimeoutError:
+            return None
+        if process.returncode != 0:
+            raise SelectionError("无法框选监视区域")
+        response = json.loads(output)
+        if response == {"state": "cancelled"}:
+            return None
+        if response["state"] != "selected":
+            raise SelectionError("框选进程未返回监视区域")
+        return Region.model_validate(response["region"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise SelectionError("无法读取监视区域") from exc
+    finally:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            await process.wait()
 
 
 async def select_image(

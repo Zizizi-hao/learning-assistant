@@ -86,6 +86,32 @@ class Window(Resource):
     after_ms: WindowMillis = WINDOW_AFTER_MS
 
 
+class Monitor(Resource):
+    name: str
+    left: int
+    top: int
+    width: PositiveInt
+    height: PositiveInt
+    dpi_x: PositiveInt
+    dpi_y: PositiveInt
+    primary: bool
+
+
+class Region(Resource):
+    left: int
+    top: int
+    width: PositiveInt
+    height: PositiveInt
+    monitors: Annotated[list[Monitor], Field(min_length=1)]
+
+
+class AutoCapture(Resource):
+    enabled: bool = False
+    region: Region | None = None
+    state: Literal["disabled", "armed", "monitoring", "paused", "limit"] = "disabled"
+    message: str | None = None
+
+
 class Choice(Resource):
     id: Nonempty
     allow_send: Annotated[bool, Field(strict=True)]
@@ -231,6 +257,8 @@ class CaptureState(StrEnum):
     FAILED = "failed"
     CANCELLED = "cancelled"
     SKIPPED = "skipped"
+    CANDIDATE = "candidate"
+    DISMISSED = "dismissed"
 
 
 class Capture(Resource):
@@ -246,9 +274,27 @@ class Capture(Resource):
     context: Context | None
     analysis: Analysis | None
     error: Problem | None
+    source: Literal["manual", "auto"] = "manual"
+    trigger: Literal["visual", "speech", "both"] | None = None
+    trigger_reason: str | None = None
 
     @model_validator(mode="after")
     def check_image(self) -> Self:
+        if self.source == "auto":
+            if self.trigger is None or not self.trigger_reason or not self.trigger_reason.strip():
+                raise ValueError("自动截图需要触发类型与原因")
+        elif self.trigger is not None or self.trigger_reason is not None or self.state in (
+            CaptureState.CANDIDATE, CaptureState.DISMISSED,
+        ):
+            raise ValueError("候选状态及触发信息仅属于自动截图")
+        if self.state == CaptureState.CANDIDATE and (
+            self.image_path is None or self.agent_id is not None or self.context is not None or self.analysis is not None
+        ):
+            raise ValueError("待决候选需要原图且不包含解析信息")
+        if self.state == CaptureState.DISMISSED:
+            if self.image_path is not None or self.image_url is not None:
+                raise ValueError("已忽略截图不能保留图像路径")
+            return self
         image_fields = (self.at_ms, self.width, self.height, self.image_path, self.image_url)
         if any(value is not None for value in image_fields):
             if any(value is None for value in image_fields):
@@ -258,6 +304,10 @@ class Capture(Resource):
         if self.analysis is not None and self.context is not None:
             self.analysis.check_evidence(self.context)
         return self
+
+    @property
+    def exportable(self) -> bool:
+        return self.image_path is not None and self.state in (CaptureState.READY, CaptureState.SKIPPED, CaptureState.FAILED)
 
 
 class Warning(Resource):
@@ -447,7 +497,7 @@ class Clock(Resource):
 
 EventType = Literal[
     "session.updated", "audio.gap", "transcript.partial", "transcript.final",
-    "capture.updated", "note.updated", "sync.updated", "clock",
+    "capture.updated", "note.updated", "sync.updated", "clock", "auto_capture.updated",
 ]
 EVENT_MODELS = {
     "session.updated": Session,
@@ -458,8 +508,9 @@ EVENT_MODELS = {
     "note.updated": Note,
     "sync.updated": Sync,
     "clock": Clock,
+    "auto_capture.updated": AutoCapture,
 }
-TEMPORARY_EVENTS = frozenset(("clock", "transcript.partial"))
+TEMPORARY_EVENTS = frozenset(("clock", "transcript.partial", "auto_capture.updated"))
 
 
 class Event(Resource):
@@ -467,7 +518,7 @@ class Event(Resource):
     seq: PositiveInt | None
     type: EventType
     at_ms: Millis
-    data: Session | Gap | Segment | Capture | Note | Sync | Clock
+    data: Session | Gap | Segment | Capture | Note | Sync | Clock | AutoCapture
 
     @model_validator(mode="after")
     def check_event(self) -> Self:

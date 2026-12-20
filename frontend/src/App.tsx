@@ -1,13 +1,16 @@
 import { lazy, Suspense, useState, type FormEvent } from "react"
 import { createPortal } from "react-dom"
-import { Captures } from "./components/Captures"
-import { audioLabels, formatTime, sessionLabels } from "./components/presentation"
+import { CandidateBadge, Captures, type CaptureFilter } from "./components/Captures"
+import { audioLabels, formatTime, groupCaptures, sessionLabels } from "./components/presentation"
 import { StudySettings } from "./components/StudySettings"
 import { useCaptureShortcut, useStudyWindow } from "./components/StudyWindow"
 import { Transcript } from "./components/Transcript"
 import { isScreenshotAgent, isSynthesisAgent } from "./state/lessonDraft"
 import {
   runCapture,
+  runAcceptCandidate,
+  runConfigureAutoCapture,
+  runDismissCandidates,
   runGenerateNote,
   runOpenSession,
   runPatchLesson,
@@ -30,6 +33,7 @@ export function App() {
   const study = useStudy()
   const studyWindow = useStudyWindow()
   const [section, setSection] = useState<Section>("live")
+  const [captureFilter, setCaptureFilter] = useState<CaptureFilter>("accepted")
   const { view, busy, loading, catalog, sessions, actions, banner } = study
   const session = view?.session
   const live = session?.state === "recording" || session?.state === "stopping"
@@ -41,16 +45,21 @@ export function App() {
   const hasAgent = Boolean(chosenAgent && isScreenshotAgent(chosenAgent))
   const hasSynthesisAgent = Boolean(chosenAgent && isSynthesisAgent(chosenAgent))
   const disabled = loading || busy !== null
+  const candidateCount = groupCaptures(view?.captures ?? []).candidates.length
 
   function selectCourse(id: string): void {
     setSection("live")
+    setCaptureFilter("accepted")
     void runOpenSession(actions, id)
   }
 
   const content = (compact: boolean) => (
     <div className={compact ? "work-panels work-panels-compact" : "work-panels"}>
       <Transcript view={view} />
-      <Captures view={view} disabled={disabled} hasAgent={hasAgent} onRetry={(id) => void runRetryAnalysis(actions, id)} />
+      <Captures key={session?.id ?? "new"} view={view} disabled={disabled} hasAgent={hasAgent} compact={compact}
+        filter={captureFilter} onFilterChange={setCaptureFilter}
+        onRetry={(id) => void runRetryAnalysis(actions, id)} onAccept={(id, analyze) => void runAcceptCandidate(actions, id, analyze)}
+        onDismiss={(id) => void runDismissCandidates(actions, id)} onDismissAll={() => void runDismissCandidates(actions)} />
     </div>
   )
 
@@ -61,6 +70,7 @@ export function App() {
           <div className="brand">
             <span className="brand-icon" aria-hidden="true"><i /><i /><i /></span>
             <span>多模态学习助手</span>
+            {studyWindow.compact && <CandidateBadge count={candidateCount} />}
           </div>
           <div className="masthead-actions">
             <HealthBadge study={study} />
@@ -108,16 +118,18 @@ export function App() {
               )}
             </div>
             <StudySettings draft={study.draft} catalog={catalog} session={session} disabled={disabled}
+              autoCapture={study.autoCapture} autoCaptureError={study.autoCaptureError} selecting={selecting} configuringMonitor={busy === "auto-capture"}
               changeDraft={study.changeDraft} onRefreshDevices={() => void runRefreshDevices(actions)}
               onRefreshAgents={() => void runRefreshAgents(actions)} onSaveLesson={() => void runPatchLesson(actions)}
-              onSaveTarget={(parent, spaceId) => runSaveTarget(actions, parent, spaceId)} />
+              onSaveTarget={(parent, spaceId) => runSaveTarget(actions, parent, spaceId)}
+              onConfigureMonitor={(change) => void runConfigureAutoCapture(actions, change)} onRefreshMonitor={() => void actions.refreshAutoCapture()} />
           </div>
         )}
       </main>
       {studyWindow.floating && createPortal(
         <main className="floating-layout">
           <header className="floating-heading">
-            <span>伴学悬浮窗</span>
+            <span className="floating-title">伴学悬浮窗 <CandidateBadge count={candidateCount} /></span>
             <button className="button" type="button" onClick={studyWindow.close}>收回</button>
           </header>
           {banner && <Notice message={banner} dismiss={() => actions.setBanner(null)} />}

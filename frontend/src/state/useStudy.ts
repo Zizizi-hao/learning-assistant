@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { describeError, fetchHealth, fetchSessions, fetchSnapshot, loadCatalog } from "../api/client"
-import type { Catalog, Session, Snapshot, StudyView } from "../api/types"
+import { describeError, fetchAutoCapture, fetchHealth, fetchSessions, fetchSnapshot, loadCatalog } from "../api/client"
+import type { AutoCapture, Catalog, Session, Snapshot, StudyView } from "../api/types"
 import { startEventStream, type ConnectionState } from "./eventStream"
 import { defaultDeviceId, draftFromSession, emptyLessonDraft, type LessonDraft } from "./lessonDraft"
 import { applyServerEvent, applySnapshot, clearPartialTranscripts, replaceSession } from "./reduceSession"
@@ -18,6 +18,8 @@ export function useStudy() {
   const [loading, setLoading] = useState(true)
   const [loadVersion, setLoadVersion] = useState(0)
   const [connection, setConnection] = useState<ConnectionState>("idle")
+  const [autoCapture, setAutoCapture] = useState<AutoCapture | null>(null)
+  const [autoCaptureError, setAutoCaptureError] = useState<string | null>(null)
 
   const draftRef = useRef(draft)
   const catalogRef = useRef(catalog)
@@ -25,6 +27,24 @@ export function useStudy() {
   const viewRef = useRef(view)
   const busyRef = useRef(busy)
   const bootPending = useRef(true)
+  const autoCaptureRevision = useRef(0)
+
+  const updateAutoCapture = useCallback((status: AutoCapture) => {
+    autoCaptureRevision.current += 1
+    setAutoCapture(status)
+    setAutoCaptureError(null)
+  }, [])
+
+  const refreshAutoCapture = useCallback(async (initial?: AutoCapture) => {
+    if (initial) updateAutoCapture(initial)
+    const revision = ++autoCaptureRevision.current
+    try {
+      const status = await fetchAutoCapture()
+      if (revision === autoCaptureRevision.current) updateAutoCapture(status)
+    } catch (error) {
+      if (revision === autoCaptureRevision.current) setAutoCaptureError(describeError(error))
+    }
+  }, [updateAutoCapture])
 
   const changeDraft = useCallback((changes: Partial<LessonDraft>) => {
     const next = { ...draftRef.current, ...changes }
@@ -142,6 +162,11 @@ export function useStudy() {
   }, [health])
 
   const sessionId = view?.session.id
+  const sessionState = view?.session.state
+  useEffect(() => {
+    void refreshAutoCapture()
+  }, [refreshAutoCapture, sessionId, sessionState, loadVersion])
+
   useEffect(() => {
     if (!sessionId) {
       setConnection("idle")
@@ -150,11 +175,17 @@ export function useStudy() {
     return startEventStream({
       sessionId,
       getSequence: () => viewRef.current?.seq ?? 0,
-      onStatus: setConnection,
+      onStatus: (status) => {
+        setConnection(status)
+        if (status === "connected") void refreshAutoCapture()
+      },
       onEvent: (event) => {
         const current = viewRef.current
         if (current?.session.id !== sessionId) return false
         const result = applyServerEvent(current, event)
+        if (current.session.state === "recording" && event.type === "auto_capture.updated" && event.seq === null) {
+          updateAutoCapture(event.data as AutoCapture)
+        }
         if (result.view !== current) updateView(result.view)
         return result.resync
       },
@@ -168,7 +199,7 @@ export function useStudy() {
         if (current?.session.id === sessionId) updateView(clearPartialTranscripts(current))
       },
     })
-  }, [adoptSnapshot, sessionId, updateView])
+  }, [adoptSnapshot, refreshAutoCapture, sessionId, updateAutoCapture, updateView])
 
   const actions: ActionContext = {
     getDraft: () => draftRef.current,
@@ -213,6 +244,7 @@ export function useStudy() {
       if (catalogRef.current) fillDeviceDefaults(catalogRef.current)
       sessionStorage.setItem(SESSION_KEY, "")
     },
+    refreshAutoCapture,
   }
 
   function reload(): void {
@@ -223,5 +255,5 @@ export function useStudy() {
     setLoadVersion((version) => version + 1)
   }
 
-  return { draft, changeDraft, catalog, sessions, view, busy, banner, loading, connection, actions, reload }
+  return { draft, changeDraft, catalog, sessions, view, busy, banner, loading, connection, autoCapture, autoCaptureError, actions, reload }
 }

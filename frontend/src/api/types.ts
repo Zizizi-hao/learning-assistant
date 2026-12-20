@@ -37,6 +37,32 @@ export type ContextWindow = {
   after_ms: number
 }
 
+export type Monitor = {
+  name: string
+  left: number
+  top: number
+  width: number
+  height: number
+  dpi_x: number
+  dpi_y: number
+  primary: boolean
+}
+
+export type Region = {
+  left: number
+  top: number
+  width: number
+  height: number
+  monitors: Monitor[]
+}
+
+export type AutoCapture = {
+  enabled: boolean
+  region: Region | null
+  state: "disabled" | "armed" | "monitoring" | "paused" | "limit"
+  message: string | null
+}
+
 export type AgentChoice = {
   id: string
   allow_send: true
@@ -133,6 +159,8 @@ export type CaptureState =
   | "failed"
   | "cancelled"
   | "skipped"
+  | "candidate"
+  | "dismissed"
 
 export type Capture = {
   id: string
@@ -147,6 +175,9 @@ export type Capture = {
   context: TranscriptContext | null
   analysis: Analysis | null
   error: Problem | null
+  source?: "manual" | "auto"
+  trigger?: "visual" | "speech" | "both" | null
+  trigger_reason?: string | null
 }
 
 export type NoteWarning = {
@@ -205,7 +236,7 @@ export type ServerEvent = {
   seq: number | null
   type: string
   at_ms: number
-  data: Session | Gap | Segment | Capture | Note | WikiSync | ClockTick
+  data: Session | Gap | Segment | Capture | Note | WikiSync | ClockTick | AutoCapture
 }
 
 export type StartRequest = {

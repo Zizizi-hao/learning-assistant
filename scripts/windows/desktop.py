@@ -26,16 +26,23 @@ kernel32.WaitForSingleObject.argtypes = (wintypes.HANDLE, wintypes.DWORD)
 kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
 
 
+async def spawn_capture(_python, _flag, _module, *args, **kwargs):
+    helper = Path(sys.executable).with_name("MLA-Select.exe")
+    return await asyncio.create_subprocess_exec(
+        str(helper), *args, creationflags=subprocess.CREATE_NO_WINDOW, **kwargs,
+    )
+
+
 async def select_image(destination, clock):
     from app.capture import select_image as select
 
-    async def spawn(_python, _flag, _module, *args, **kwargs):
-        helper = Path(sys.executable).with_name("MLA-Select.exe")
-        return await asyncio.create_subprocess_exec(
-            str(helper), *args, creationflags=subprocess.CREATE_NO_WINDOW, **kwargs,
-        )
+    return await select(destination, clock, spawn=spawn_capture)
 
-    return await select(destination, clock, spawn=spawn)
+
+async def select_region():
+    from app.capture import select_region as select
+
+    return await select(spawn=spawn_capture)
 
 
 async def serve(settings, listener, reopen, report, cancelled):
@@ -46,9 +53,10 @@ async def serve(settings, listener, reopen, report, cancelled):
         # Surface the original driver or library error in the local diagnostic log.
         from app.asr import WhisperDecoder
         decoder = WhisperDecoder(settings)
-        app = create_app(settings, selector=select_image, decoder_factory=lambda _: decoder)
+        app = create_app(settings, selector=select_image, region_selector=select_region,
+                         decoder_factory=lambda _: decoder)
     else:
-        app = create_app(settings, selector=select_image)
+        app = create_app(settings, selector=select_image, region_selector=select_region)
     config = uvicorn.Config(
         app, host=HOST, port=PORT, log_config=None, access_log=False,
         loop="asyncio", http="h11", ws="websockets", lifespan="on",

@@ -1,60 +1,102 @@
 import { lazy, Suspense, useState, type MouseEvent } from "react"
 import type { Analysis, Capture, StudyView } from "../api/types"
-import { canRetryCapture } from "../state/lessonDraft"
-import { analysisLabels, captureImagePath, captureLabels, formatTime } from "./presentation"
+import { canAcceptCandidate, canRetryCapture } from "../state/lessonDraft"
+import { analysisLabels, captureImagePath, captureLabels, formatTime, groupCaptures } from "./presentation"
 import { GapMessage } from "./Transcript"
 
 const Formula = lazy(async () => ({ default: (await import("./RichContent")).Formula }))
 const CodeBlock = lazy(async () => ({ default: (await import("./RichContent")).CodeBlock }))
 
-export function Captures({ view, disabled, hasAgent, onRetry }: {
-  view: StudyView | null; disabled: boolean; hasAgent: boolean; onRetry: (id: string) => void
-}) {
+type CandidateActions = {
+  onAccept: (id: string, analyze: boolean) => void
+  onDismiss: (id: string) => void
+  onDismissAll: () => void
+}
+
+export type CaptureFilter = "accepted" | "candidates"
+
+export function CandidateBadge({ count, showZero = false }: { count: number; showZero?: boolean }) {
+  return count > 0 || showZero ? <span className="candidate-badge" title={`${count} 张 AI 候选待采纳`} aria-label={`${count} 张 AI 候选待采纳`}>{count}</span> : null
+}
+
+export function Captures({ view, disabled, hasAgent, onRetry, onAccept, onDismiss, onDismissAll, filter, onFilterChange, compact = false }: {
+  view: StudyView | null; disabled: boolean; hasAgent: boolean; onRetry: (id: string) => void; compact?: boolean
+  filter: CaptureFilter; onFilterChange: (filter: CaptureFilter) => void
+} & CandidateActions) {
+  const { accepted, candidates } = groupCaptures(view?.captures ?? [])
+  const showCandidates = !compact && filter === "candidates"
+  const visible = showCandidates ? candidates : accepted
   return (
     <section className="panel captures-panel" aria-label="截图解析">
       <div className="panel-heading">
-        <h2>截图解析</h2><span className="muted">{view?.captures.length ?? 0} 张</span>
+        <h2>截图解析</h2><span className="muted">{visible.length} 张</span>
       </div>
-      {view?.captures.length ? (
+      {!compact && (
+        <div className="capture-filter">
+          <div className="capture-filter-tabs" role="group" aria-label="截图筛选">
+            <button type="button" aria-pressed={!showCandidates} onClick={() => onFilterChange("accepted")}>已采纳</button>
+            <button type="button" aria-pressed={showCandidates} onClick={() => onFilterChange("candidates")}>
+              AI 候选 <CandidateBadge count={candidates.length} showZero />
+            </button>
+          </div>
+          {showCandidates && candidates.length > 0 && (
+            <button className="text-button" type="button" disabled={disabled} onClick={onDismissAll}>忽略全部候选</button>
+          )}
+        </div>
+      )}
+      {view && visible.length ? (
         <div className="capture-list">
-          {[...view.captures].reverse().map((capture) => (
+          {[...visible].reverse().map((capture) => (
             <CaptureCard key={capture.id} capture={capture} sessionId={view.session.id}
-              canRetry={canRetryCapture(view, capture)} disabled={disabled} hasAgent={hasAgent} onRetry={onRetry} />
+              canRetry={canRetryCapture(view, capture)} canAccept={canAcceptCandidate(view, capture)} disabled={disabled}
+              hasAgent={hasAgent} onRetry={onRetry} onAccept={onAccept} onDismiss={onDismiss} />
           ))}
         </div>
       ) : (
         <div className="empty">
           <span className="empty-icon icon-frame" aria-hidden="true" />
-          <p>框选结构图、公式或代码</p>
-          <small>原图和相关讲解会保存在图卡中。</small>
+          <p>{showCandidates ? "暂无待采纳候选" : "框选结构图、公式或代码"}</p>
+          <small>{showCandidates ? "自动候选截图将在这里等待你的决定。" : "原图和相关讲解会保存在图卡中。"}</small>
         </div>
       )}
     </section>
   )
 }
 
-function CaptureCard({ capture, sessionId, canRetry, disabled, hasAgent, onRetry }: {
+const triggerLabels = { visual: "视觉变化", speech: "语音重点", both: "双信号推荐" }
+
+function CaptureCard({ capture, sessionId, canRetry, canAccept, disabled, hasAgent, onRetry, onAccept, onDismiss }: {
   capture: Capture; sessionId: string; canRetry: boolean
-  disabled: boolean; hasAgent: boolean; onRetry: (id: string) => void
-}) {
+  canAccept: boolean; disabled: boolean; hasAgent: boolean; onRetry: (id: string) => void
+} & Pick<CandidateActions, "onAccept" | "onDismiss">) {
   const [expanded, setExpanded] = useState(true)
+  const candidate = capture.state === "candidate"
   const pending = capture.state === "selecting" || capture.state === "waiting_context" || capture.state === "analyzing"
   const image = capture.image_path || capture.image_url ? captureImagePath(sessionId, capture.id) : null
+  const automatic = candidate || capture.source === "auto"
+  const title = capture.analysis?.title || (candidate ? "自动候选截图" : automatic ? "自动截图" : "框选截图")
+  const stateLabel = automatic && capture.state === "skipped" ? "仅保留原图" : captureLabels[capture.state]
   return (
     <article className="capture-card">
       <button type="button" className="capture-heading" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         <span>
-          <strong>{capture.analysis?.title || "框选截图"}</strong>
-          <small>{capture.at_ms === null ? "" : `${formatTime(capture.at_ms, true)} · `}{captureLabels[capture.state]}</small>
+          <strong>{title}</strong>
+          <small>{capture.at_ms === null ? "" : `${formatTime(capture.at_ms, true)} · `}{stateLabel}</small>
         </span>
         <span aria-hidden="true">{expanded ? "−" : "+"}</span>
       </button>
       {expanded && (
         <div className="capture-content" aria-busy={pending}>
+          {automatic && capture.trigger && (
+            <div className="capture-trigger">
+              <span className="status">{triggerLabels[capture.trigger]}</span>
+              {capture.trigger_reason && <span>{capture.trigger_reason}</span>}
+            </div>
+          )}
           {image && (
             <figure>
               <a href={image} target="_blank" rel="noreferrer" aria-label="在新标签页打开原图">
-                <img src={image} alt={capture.analysis?.title || "框选截图原图"} loading="lazy" />
+                <img src={image} alt={`${title}原图`} loading="lazy" />
               </a>
               {capture.width && capture.height && <figcaption>原图 · {capture.width} × {capture.height}</figcaption>}
             </figure>
@@ -81,6 +123,17 @@ function CaptureCard({ capture, sessionId, canRetry, disabled, hasAgent, onRetry
               ) : <p className="muted">窗口内暂无定稿讲解。</p>}
               {capture.context.gaps.map((gap, index) => <GapMessage key={index} gap={gap} />)}
             </details>
+          )}
+          {candidate && (
+            <div className="capture-actions">
+              <button className="button button-primary" type="button" disabled={disabled || !canAccept || !hasAgent}
+                onClick={() => onAccept(capture.id, true)}>采纳并解析</button>
+              <button className="button" type="button" disabled={disabled || !canAccept}
+                onClick={() => onAccept(capture.id, false)}>仅保留原图</button>
+              <button className="text-button" type="button" disabled={disabled}
+                onClick={() => onDismiss(capture.id)}>忽略</button>
+              {!hasAgent && <small>解析前请在课程设置中选择 Agent。</small>}
+            </div>
           )}
           {canRetry && (
             <div className="capture-actions">

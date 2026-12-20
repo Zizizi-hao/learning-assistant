@@ -98,6 +98,14 @@ export function canRetryCapture(view: StudyView, capture: Capture): boolean {
   return retryable
 }
 
+export function canAcceptCandidate(view: StudyView, capture: Capture): boolean {
+  return capture.state === "candidate"
+    && Boolean(capture.image_url || capture.image_path)
+    && view.session.state !== "stopping"
+    && view.note.state !== "generating"
+    && !view.syncs.some(isActiveSync)
+}
+
 export function canGenerateNote(view: StudyView): boolean {
   return (view.session.state === "ended" || view.session.state === "interrupted")
     && view.note.state !== "generating"

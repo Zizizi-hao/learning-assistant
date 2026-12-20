@@ -1,5 +1,6 @@
 import type {
   AgentChoice,
+  AutoCapture,
   Capture,
   Catalog,
   Choice,
@@ -99,6 +100,22 @@ export function fetchSessions(): Promise<{ sessions: Session[] }> {
   return requestJson("GET", "/sessions")
 }
 
+export function fetchAutoCapture(): Promise<AutoCapture> {
+  return requestJson("GET", "/auto-capture")
+}
+
+export function selectMonitorRegion(): Promise<AutoCapture> {
+  return requestJson("POST", "/auto-capture/select", {})
+}
+
+export function clearMonitorRegion(): Promise<AutoCapture> {
+  return requestJson("POST", "/auto-capture/clear", {})
+}
+
+export function setAutoCaptureEnabled(enabled: boolean): Promise<AutoCapture> {
+  return requestJson("PUT", "/auto-capture", { enabled })
+}
+
 export function createSession(body: StartRequest): Promise<Session> {
   return requestJson("POST", "/sessions", body)
 }
@@ -121,6 +138,18 @@ export function retryCaptureAnalysis(
   agent: AgentChoice,
 ): Promise<Capture> {
   return requestJson("POST", `/sessions/${sessionId}/captures/${captureId}/analyze`, { agent })
+}
+
+export function acceptCandidate(sessionId: string, captureId: string, agent: Choice): Promise<Capture> {
+  return requestJson("POST", `/sessions/${sessionId}/captures/${captureId}/accept`, { agent })
+}
+
+export function dismissCandidate(sessionId: string, captureId: string): Promise<Capture> {
+  return requestJson("POST", `/sessions/${sessionId}/captures/${captureId}/dismiss`, {})
+}
+
+export function dismissCandidates(sessionId: string): Promise<{ dismissed: number }> {
+  return requestJson("POST", `/sessions/${sessionId}/captures/dismiss-candidates`, {})
 }
 
 export function stopSession(sessionId: string): Promise<Session> {

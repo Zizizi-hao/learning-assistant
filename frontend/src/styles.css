@@ -345,6 +345,44 @@ kbd {
   overflow-wrap: anywhere;
 }
 .capture-list { display: grid; gap: 10px; padding: 12px; }
+.capture-filter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.capture-filter-tabs { display: flex; gap: 4px; }
+.capture-filter-tabs button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 650;
+}
+.capture-filter-tabs button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent-deep); }
+.candidate-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding-inline: 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-deep);
+  font-size: 11px;
+  font-weight: 650;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
 .capture-card { min-width: 0; border: 1px solid var(--line); border-radius: 9px; }
 .capture-heading {
   display: flex;
@@ -374,6 +412,7 @@ kbd {
   border-radius: 7px;
 }
 .capture-content figcaption { color: var(--muted); font-size: 11px; }
+.capture-trigger { display: flex; flex-wrap: wrap; align-items: center; gap: 5px 8px; color: var(--muted); font-size: 12px; }
 .progress { display: flex; align-items: center; gap: 8px; color: var(--muted); }
 .spinner {
   display: inline-block;
@@ -425,6 +464,10 @@ code, pre { font-family: "Cascadia Mono", Consolas, monospace; }
 
 .settings-group { display: grid; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
 .settings-group:last-child { border-bottom: 0; }
+.monitor-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.monitor-region { font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.monitor-toggle { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; }
+.monitor-toggle input[type="checkbox"] { width: 16px; min-height: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
 .group-heading {
   display: flex;
   align-items: center;
@@ -573,6 +616,7 @@ input:disabled, select:disabled { background: var(--surface); color: var(--muted
   font-size: 14px;
   font-weight: 700;
 }
+.floating-title { display: inline-flex; align-items: center; gap: 7px; }
 
 @media (max-width: 1190px) {
   .work-panels { grid-template-columns: minmax(0, 1fr); }

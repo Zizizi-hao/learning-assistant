@@ -201,6 +201,43 @@ def test_idempotency_target_reuse_and_interruption_recovery(store):
     assert snapshot.seq == 6
 
 
+def test_auto_capture_schema_upgrade_preserves_legacy_payloads(tmp_path):
+    database = tmp_path / "state.sqlite3"
+    store = Store(database)
+    lesson = new_session()
+    item = capture(uid())
+    key = uid()
+    legacy = item.model_dump(mode="json")
+    for name in ("source", "trigger", "trigger_reason"):
+        del legacy[name]
+    reply = IdempotentResponse("POST", f"/api/v1/sessions/{lesson.id}/captures", "old", 202, legacy)
+
+    def seed(tx):
+        tx.create_session(lesson)
+        tx.put_capture(lesson.id, item, 10)
+        tx.put_idempotency(key, reply, now=100)
+
+    asyncio.run(store.write(seed))
+    store.close()
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute("DROP TABLE auto_capture_region")
+        connection.execute("UPDATE captures SET payload = ?", (json.dumps(legacy),))
+        old_event = json.loads(connection.execute("SELECT payload FROM events WHERE seq = 2").fetchone()[0])
+        old_event["data"] = legacy
+        connection.execute("UPDATE events SET payload = ? WHERE seq = 2", (json.dumps(old_event),))
+    store = Store(database)
+    try:
+        assert store.read(lambda rd: rd.monitor_region()) is None
+        assert store.read(lambda rd: rd.capture(lesson.id, item.id)) == item
+        assert store.read(lambda rd: rd.events_after(lesson.id, 1))[0].data == item
+        assert store.read(lambda rd: rd.idempotency(key, now=101)).body == item.model_dump(mode="json")
+        with closing(sqlite3.connect(database)) as connection:
+            assert json.loads(connection.execute("SELECT payload FROM captures").fetchone()[0]) == legacy
+            assert json.loads(connection.execute("SELECT payload FROM events WHERE seq = 2").fetchone()[0]) == old_event
+    finally:
+        store.close()
+
+
 def test_wiki_receipt_schema_upgrade_preserves_existing_receipt(tmp_path):
     database = tmp_path / "state.sqlite3"
     store = Store(database)

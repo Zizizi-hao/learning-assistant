@@ -7,7 +7,7 @@ from xml.etree import ElementTree as XML
 
 from app.models import Analysis, NoteDocument
 from app.models.mermaid import FLOWCHART_WARNING, normalize_flowchart
-from .notes import screenshot_time_label
+from .notes import accepted_document, screenshot_time_label
 
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 _XML_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
@@ -198,6 +198,7 @@ def _render_analysis(parent: XML.Element, analysis: Analysis, warnings: list[str
 
 
 def render_docx(document: NoteDocument, directory: Path) -> DocxXML:
+    document = accepted_document(document)
     root = XML.Element("doc")
     title = note_title(document)
     _text(root, "title", title)
@@ -236,7 +237,7 @@ def render_docx(document: NoteDocument, directory: Path) -> DocxXML:
     warnings = []
     timecodes = []
     cards = sorted(
-        (entry for entry in document.timeline if entry.kind == "capture" and entry.capture and entry.capture.image_path),
+        (entry for entry in document.timeline if entry.kind == "capture" and entry.capture and entry.capture.exportable),
         key=lambda entry: (entry.at_ms, entry.anchor),
     )
     if not cards:

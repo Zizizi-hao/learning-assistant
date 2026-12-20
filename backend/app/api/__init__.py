@@ -13,7 +13,7 @@ from app.config import API_PREFIX
 from app.exporter import WikiError
 from app.models import ID, Resource
 from .contracts import (
-    APIError, Analyze, Empty, Generate, Patch, StartRequest, SyncRequest, TargetRequest,
+    APIError, AcceptCapture, Analyze, AutoCaptureRequest, Empty, Generate, Patch, StartRequest, SyncRequest, TargetRequest,
     not_found, problem_response,
 )
 from .runtime import Runtime
@@ -55,6 +55,26 @@ def wiki_target(request: Request):
     return {"target": record.target if record is not None else None}
 
 
+@api.get("/auto-capture")
+def auto_capture(request: Request):
+    return runtime(request).auto_capture
+
+
+@api.put("/auto-capture")
+async def configure_auto(request: Request, body: AutoCaptureRequest):
+    return await _write(request, body, lambda accept: runtime(request).configure_auto(body.enabled, accept))
+
+
+@api.post("/auto-capture/select")
+async def choose_region(request: Request, body: Empty):
+    return await _write(request, body, lambda accept: runtime(request).choose_region(accept))
+
+
+@api.post("/auto-capture/clear")
+async def clear_region(request: Request, body: Empty):
+    return await _write(request, body, lambda accept: runtime(request).clear_region(accept))
+
+
 @api.put("/wiki-target")
 async def set_wiki_target(request: Request, body: TargetRequest):
     return await _write(request, body, lambda accept: runtime(request).set_target(body, accept))
@@ -90,6 +110,11 @@ async def select_capture(request: Request, sid: ID, body: Empty):
     return await _write(request, body, lambda accept: runtime(request).capture(sid, accept))
 
 
+@api.post("/sessions/{sid}/captures/dismiss-candidates")
+async def dismiss_candidates(request: Request, sid: ID, body: Empty):
+    return await _write(request, body, lambda accept: runtime(request).dismiss_candidates(sid, accept))
+
+
 @api.get("/sessions/{sid}/captures/{cid}")
 def capture(request: Request, sid: ID, cid: ID):
     item = runtime(request).store.read(lambda rd: rd.capture(sid, cid))
@@ -107,6 +132,16 @@ def image(request: Request, sid: ID, cid: ID):
 @api.post("/sessions/{sid}/captures/{cid}/analyze")
 async def analyze(request: Request, sid: ID, cid: ID, body: Analyze):
     return await _write(request, body, lambda accept: runtime(request).analyze(sid, cid, body, accept))
+
+
+@api.post("/sessions/{sid}/captures/{cid}/accept")
+async def accept_capture(request: Request, sid: ID, cid: ID, body: AcceptCapture):
+    return await _write(request, body, lambda accept: runtime(request).accept_capture(sid, cid, body.agent, accept))
+
+
+@api.post("/sessions/{sid}/captures/{cid}/dismiss")
+async def dismiss_capture(request: Request, sid: ID, cid: ID, body: Empty):
+    return await _write(request, body, lambda accept: runtime(request).dismiss_candidates(sid, accept, cid))
 
 
 @api.get("/sessions/{sid}/note")

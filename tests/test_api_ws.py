@@ -1,5 +1,6 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from importlib import import_module
 from io import BytesIO
 import json
 from time import perf_counter_ns, sleep
@@ -8,15 +9,18 @@ from xml.etree import ElementTree as XML
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
+import numpy as np
+from PIL import Image
 import pytest
 from starlette.websockets import WebSocketDisconnect
 
 from app.audio import AudioUnavailable, LessonClock
 from app.capture import SelectedImage
+from app.capture.monitor import DesktopSample, TopologyChanged, frame_features
 from app.config import ORIGIN, Settings
 from app.main import create_app
 from app.exporter import NoteExporter, build_document
-from app.models import Agent, Analysis, Device, Note, Segment, Session, Synthesis, Window
+from app.models import Agent, Analysis, Device, Monitor, Note, Region, Segment, Session, Synthesis, Window
 from app.storage import Store, atomic_write, note_digest
 
 
@@ -152,16 +156,15 @@ async def choose_image(path, clock):
     return SelectedImage(1000, 60, 40)
 
 
-def test_app(tmp_path, *, selector=choose_image):
+def test_app(tmp_path, *, selector=choose_image, **dependencies):
     assets = tmp_path / "dist" / "assets"
     assets.mkdir(parents=True)
     (assets.parent / "index.html").write_text("<p>MVP</p>", encoding="utf-8")
     (assets / "main.js").write_text("console.log('MVP')", encoding="utf-8")
     settings = Settings(tmp_path / "local", tmp_path / "model", frontend_dist=assets.parent)
-    return create_app(
-        settings, decoder_factory=Decoder, audio_factory=Audio, worker_factory=Worker,
-        selector=selector, devices=Devices(), agents=Agents(), wiki_client=Wiki(),
-    )
+    defaults = dict(decoder_factory=Decoder, audio_factory=Audio, worker_factory=Worker,
+                    selector=selector, devices=Devices(), agents=Agents(), wiki_client=Wiki())
+    return create_app(settings, **(defaults | dependencies))
 
 
 test_app.__test__ = False
@@ -173,6 +176,108 @@ DEFAULT_BODY = {
     "agent": {"id": "codex", "allow_send": True},
     "window": {"before_ms": 1000, "after_ms": 0},
 }
+
+
+def test_auto_capture_api_monitor_lifecycle(tmp_path, monkeypatch):
+    monkeypatch.setattr(import_module("app.api.runtime"), "SAMPLE_INTERVAL_S", 0.04)
+    monkeypatch.setattr("app.capture.monitor.STABLE_S", 0.03)
+    monkeypatch.setattr("app.capture.monitor.VISUAL_COOLDOWN_S", 0)
+    monkeypatch.setattr("app.capture.monitor.SPEECH_COOLDOWN_S", 0)
+    region = Region(left=-64, top=0, width=64, height=64, monitors=[
+        Monitor(name="test", left=-64, top=0, width=128, height=64, dpi_x=120, dpi_y=120, primary=True),
+    ])
+    chosen = region
+    topology_changed = False
+    image = Image.fromarray(np.random.default_rng(0).integers(0, 256, (64, 64), dtype=np.uint8))
+    calls = []
+
+    class RecordingAgents(Agents):
+        async def invoke(self, choice, request):
+            calls.append(request.task)
+            return await super().invoke(choice, request)
+
+    async def choose_region():
+        return chosen
+
+    def verify_region(value):
+        assert value == region
+        if topology_changed:
+            raise TopologyChanged()
+
+    def sample(value):
+        verify_region(value)
+        picture = image
+        return DesktopSample(picture, frame_features(picture), perf_counter_ns())
+
+    app = test_app(tmp_path, region_selector=choose_region, desktop_sampler=sample,
+                   region_validator=verify_region, agents=RecordingAgents())
+    with TestClient(app, base_url=ORIGIN) as client:
+        auto = "/api/v1/auto-capture"
+        assert client.get(auto).json()["state"] == "disabled"
+        assert client.put(auto, json={"enabled": True}, headers=request_header()).status_code == 409
+        assert client.post(auto + "/select", json={}, headers=request_header()).json()["region"] == region.model_dump()
+        chosen = None
+        assert client.post(auto + "/select", json={}, headers=request_header()).json()["region"] == region.model_dump()
+        assert client.put(auto, json={"enabled": True}, headers=request_header()).json()["state"] == "armed"
+        until(lambda: client.get("/api/v1/health").json(), lambda item: item["asr"] == "ready")
+        session = client.post("/api/v1/sessions", json={**DEFAULT_BODY, "agent": None}, headers=request_header()).json()
+        endpoint = f"/api/v1/sessions/{session['id']}"
+        assert client.get(auto).json()["state"] == "monitoring"
+        sleep(0.15)
+
+        def capture_page(seed, count):
+            nonlocal image
+            image = Image.fromarray(np.random.default_rng(seed).integers(0, 256, (64, 64), dtype=np.uint8))
+            items = until(lambda: client.get(endpoint).json()["captures"], lambda items: len(items) == count)
+            result = next(item for item in items if item["state"] == "candidate" and item["id"] not in handled)
+            handled.add(result["id"])
+            return result
+
+        handled = set()
+        one = capture_page(1, 1)
+        assert one["trigger"] == "visual" and one["source"] == "auto" and not calls
+        worker = app.state.runtime.live.worker
+        worker.final(Segment(id=uid(), start_ms=100, end_ms=200, text="注意看这个公式", lang="zh", source="system"))
+        first = f"{endpoint}/captures/{one['id']}"
+        both = until(lambda: client.get(first).json(), lambda item: item["trigger"] == "both")
+        assert (both["id"], both["at_ms"], both["image_path"]) == (one["id"], one["at_ms"], one["image_path"])
+        assert client.post(first + "/analyze", json={"agent": DEFAULT_BODY["agent"]}, headers=request_header()).status_code == 409
+        assert client.post(first + "/accept", json={}, headers=request_header()).status_code == 422
+        assert client.post(first + "/accept", json={"agent": None}, headers=request_header()).json()["state"] == "skipped"
+        assert not calls
+        two = capture_page(2, 2)
+        second = f"{endpoint}/captures/{two['id']}"
+        assert client.post(second + "/accept", json={"agent": DEFAULT_BODY["agent"]}, headers=request_header()).status_code == 202
+        until(lambda: client.get(second).json(), lambda item: item["state"] == "ready")
+        assert calls == ["screenshot"]
+        three = capture_page(3, 3)
+        third = f"{endpoint}/captures/{three['id']}"
+        dismiss_key = request_header()
+        dismissed = client.post(third + "/dismiss", json={}, headers=dismiss_key).json()
+        assert dismissed["state"] == "dismissed" and dismissed["image_path"] is None
+        assert client.post(third + "/dismiss", json={}, headers=dismiss_key).json() == dismissed
+        assert client.post(third + "/accept", json={"agent": None}, headers=request_header()).status_code == 409
+        assert client.get(third + "/image").status_code == 404
+        assert not (tmp_path / "local" / "sessions" / session["id"] / three["image_path"]).exists()
+        four = capture_page(4, 4)
+        five = capture_page(5, 5)
+        topology_changed = True
+        until(lambda: client.get(auto).json(), lambda item: item["state"] == "paused")
+        assert client.post(endpoint + "/stop", json={}, headers=request_header()).status_code == 202
+        ended = until(lambda: client.get(endpoint).json(), lambda item: item["session"]["state"] == "ended")
+        assert sum(item["state"] == "candidate" for item in ended["captures"]) == 2
+        assert calls == ["screenshot"]
+        with ZipFile(BytesIO(client.get(endpoint + "/note.zip").content)) as archive:
+            assert set(archive.namelist()) == {"note.md", one["image_path"], two["image_path"]}
+        assert client.post(endpoint + "/captures/dismiss-candidates", json={}, headers=request_header()).json() == {"dismissed": 2}
+        assert client.post(endpoint + "/captures/dismiss-candidates", json={}, headers=request_header()).json() == {"dismissed": 0}
+        assert client.get(endpoint + "/note").json()["hash"] == ended["note"]["hash"]
+        assert not (tmp_path / "local" / "sessions" / session["id"] / four["image_path"]).exists()
+        assert not (tmp_path / "local" / "sessions" / session["id"] / five["image_path"]).exists()
+    with TestClient(app, base_url=ORIGIN) as client:
+        status = client.get(auto).json()
+        assert status["state"] == "disabled" and status["region"] == region.model_dump()
+        assert client.post(auto + "/clear", json={}, headers=request_header()).json()["region"] is None
 
 
 def test_complete_rest_ws_replay_and_wiki_mock(tmp_path):

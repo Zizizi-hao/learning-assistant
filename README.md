@@ -2,9 +2,11 @@
 
 在 Windows 上听课、看科研讲解时，MLA 可以实时转写系统音和麦克风，框选课件截图，并把截图与前后讲解整理成图文笔记。语音识别使用本机 NVIDIA 显卡，支持简体中文、英文和中英混说。
 
-**[下载 Windows x64 安装包（约 64 MB）](https://github.com/Zizizi-hao/learning-assistant/releases/download/v1.0.0-beta.1/MLA-Setup-1.0.0-beta.1-x64.exe)** · [版本说明与校验文件](https://github.com/Zizizi-hao/learning-assistant/releases/tag/v1.0.0-beta.1) · [使用手册](docs/usage.md)
+**[下载 Windows x64 安装包（约 64 MB）](https://github.com/Zizizi-hao/learning-assistant/releases/download/v1.0.1/MLA-Setup-1.0.1-x64.exe)** · [版本说明与校验文件](https://github.com/Zizizi-hao/learning-assistant/releases/tag/v1.0.1) · [使用手册](docs/usage.md)
 
-当前预发布版为 `v1.0.0-beta.1`。开发者可以[下载 main 源码 ZIP](https://github.com/Zizizi-hao/learning-assistant/archive/refs/heads/main.zip) 或按下方说明克隆仓库。该版本标签创建于源码公开之前，因此版本页自动生成的 Source code 压缩包仅含当时的说明。
+当前预发布版为 `v1.0.1`，安装包实测大小为 63,950,045 字节。开发者可以[下载 main 源码 ZIP](https://github.com/Zizizi-hao/learning-assistant/archive/refs/heads/main.zip) 或按下方说明克隆仓库。
+
+**v1.0.1 新增自动截屏功能**。在课程设置中提前框选固定监视区域，启用自动候选截图后，MLA 会在本机结合课件画面变化与中英文语音重点筛选候选图。用户可在「AI 候选」中采纳并解析、仅保留原图或忽略。未采纳候选仅留在本地，不调用 Agent、不进入课后笔记或飞书同步。紧凑和悬浮窗仅显示待处理数量。
 
 ## 操作演示
 
@@ -70,6 +72,8 @@
 3. 浏览器自动打开本机课堂页面。选择系统音、麦克风或混合音源，填写课程名称后开课。
 4. 点击「框选截图」保存重点画面。停课后进入「课后笔记」，下载 Markdown 或包含原图的 ZIP。
 
+还可在开课前设置监视区域并勾选「启用自动候选截图」。区域固定在桌面坐标，切换或遮挡窗口可能改变抓取内容；显示器拓扑变化时监视会暂停，重新框选即可恢复。详见[使用手册中的自动候选截图](docs/usage.md#41-自动候选截图)。
+
 基础功能无需自行安装 Python、Node.js 或 Git。截图识别和 AI 汇总需要另行配置并登录 Codex CLI。同步到飞书需要登录 lark-cli 并设置有写入权限的知识库父节点。通过 npm 安装的 CLI 仍需对应的 Node.js 环境。
 
 ## 日常使用与更新
@@ -125,6 +129,8 @@ npm.cmd --prefix frontend run build
 ```
 
 前端构建包含 TypeScript 类型检查。另有 [端到端评测脚本](eval/run_e2e.py)，会操作音频设备与屏幕并调用 Codex。设置 `MLA_EVAL_FEISHU_PARENT` 或传入 `--feishu-parent` 可能在指定知识库创建文档。上面的测试命令不运行该脚本。
+
+[自动候选截图评测脚本](eval/run_auto_capture_eval.py) 可复测视觉与语音触发、候选采纳、真实桌面框选、GDI 抓屏与双路 WASAPI 并发、GPU 及本地服务。脚本使用独立临时课程数据目录，复用本地语音模型；若 8765 已被占用，会改用临时测试端口。可通过 `MLA_CHECK_EXE` 指定需要校验的已安装程序。
 
 ### 构建 Windows 安装包
 

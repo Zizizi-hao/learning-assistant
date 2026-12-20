@@ -9,7 +9,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
 
 from app.config import REPO_ROOT
-from app.models import Entry, LegacyNoteDocument, NoteDocument, Snapshot, Synthesis, Warning
+from app.models import CaptureState, Entry, LegacyNoteDocument, NoteDocument, Snapshot, Synthesis, Warning
 from app.models.mermaid import FLOWCHART_WARNING, normalize_flowchart
 from app.storage import atomic_write, note_digest, session_dir
 
@@ -80,7 +80,7 @@ def screenshot_time_label(at_ms: int) -> str:
 
 
 def build_document(snapshot: Snapshot, synthesis: Synthesis, warnings: list[Warning]) -> NoteDocument:
-    pictures = [capture for capture in snapshot.captures if capture.image_path is not None]
+    pictures = [capture for capture in snapshot.captures if capture.exportable]
     entries = [
         Entry(at_ms=segment.start_ms, time=time_label(segment.start_ms), anchor=f"item-segment-{segment.id}",
               kind="segment", segment=segment, capture=None)
@@ -104,7 +104,7 @@ def referenced_images(document: NoteDocument, root: Path) -> list[Path]:
     resolved_root = root.resolve()
     found = []
     for capture in document.captures:
-        if not capture.image_path:
+        if not capture.exportable:
             continue
         if capture.image_path != f"images/{capture.id}.png":
             raise ValueError("截图路径不符合课程资源约定")
@@ -113,6 +113,23 @@ def referenced_images(document: NoteDocument, root: Path) -> list[Path]:
             raise ValueError("笔记引用的截图无法读取")
         found.append(path)
     return sorted(set(found))
+
+
+def accepted_document(document: NoteDocument) -> NoteDocument:
+    hidden = {
+        capture.id for capture in document.captures
+        if capture.state in (CaptureState.CANDIDATE, CaptureState.DISMISSED)
+    }
+    hidden.update(
+        entry.capture.id for entry in document.timeline
+        if entry.capture and entry.capture.state in (CaptureState.CANDIDATE, CaptureState.DISMISSED)
+    )
+    return document.model_copy(update={
+        "captures": [capture for capture in document.captures if capture.exportable and capture.id not in hidden],
+        "timeline": [entry for entry in document.timeline
+                     if not entry.capture or (entry.capture.exportable and entry.capture.id not in hidden)],
+        "warnings": [warning for warning in document.warnings if warning.related_id not in hidden],
+    })
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,9 +164,10 @@ class NoteExporter:
         return self._sessions_dir
 
     def markdown(self, document: NoteDocument) -> bytes:
-        return self._template.render(**_render_data(document.model_dump(mode="json"))).encode("utf-8")
+        return self._template.render(**_render_data(accepted_document(document).model_dump(mode="json"))).encode("utf-8")
 
     def save(self, document: NoteDocument) -> SavedNote:
+        document = accepted_document(document)
         diagram = normalize_flowchart(document.flowchart_mermaid)
         if diagram is None or document.invalid_flowchart:
             warning = Warning(code="SYNTHESIS_FAILED", message=FLOWCHART_WARNING, related_id=None)
@@ -179,6 +197,8 @@ class NoteExporter:
             document = NoteDocument.model_validate(payload)
         if document.session.id != sid:
             raise ValueError("笔记不属于当前课程")
+        if accepted_document(document) != document:
+            raise ValueError("笔记含未采纳或未完成截图")
         markdown = (directory / "note.md").read_bytes()
         images = referenced_images(document, directory)
         digest = note_digest(markdown, images, document.flowchart_mermaid)

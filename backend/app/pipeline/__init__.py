@@ -17,7 +17,7 @@ def synthesis_material(snapshot: Snapshot, limit: int = MATERIAL_LIMIT) -> tuple
     items = [(segment.start_ms, segment) for segment in snapshot.segments]
     items.extend(
         (capture.at_ms, CardMaterial(at_ms=capture.at_ms, analysis=capture.analysis))
-        for capture in snapshot.captures if capture.image_path is not None
+        for capture in snapshot.captures if capture.exportable
     )
     items.sort(key=lambda row: (row[0], isinstance(row[1], CardMaterial)))
 
@@ -55,7 +55,9 @@ def local_warnings(snapshot: Snapshot) -> list[Warning]:
     if snapshot.session.state == SessionState.INTERRUPTED:
         warnings.append(Warning(code="INTERRUPTED", message="课程异常中断，笔记依据已保存材料恢复。", related_id=None))
     for capture in snapshot.captures:
-        if capture.state not in (CaptureState.READY, CaptureState.CANCELLED):
+        if capture.state not in (
+            CaptureState.READY, CaptureState.CANCELLED, CaptureState.CANDIDATE, CaptureState.DISMISSED,
+        ):
             warnings.append(Warning(
                 code="CAPTURE_INCOMPLETE", message="该截图的解析尚未完成。", related_id=capture.id,
             ))
